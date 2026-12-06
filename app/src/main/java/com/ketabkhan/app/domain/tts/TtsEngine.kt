@@ -19,6 +19,8 @@ sealed interface TtsAvailability {
   data class Unavailable(
     val reason: String,
     val missingModel: Boolean = false,
+    val activeModelName: String? = null,
+    val voiceCount: Int = 0,
   ) : TtsAvailability
 }
 

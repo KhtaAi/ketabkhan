@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.ketabkhan.app.data.model.TtsModelRepository
 import com.ketabkhan.app.data.pdf.BookMeta
 import com.ketabkhan.app.data.pdf.BookRepository
 import com.ketabkhan.app.data.pdf.ExtractionProgress
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -31,6 +33,7 @@ data class LibraryUiState(
 
 class LibraryViewModel(
   private val repository: BookRepository,
+  private val modelRepository: TtsModelRepository? = null,
 ) : ViewModel() {
 
   val books: StateFlow<List<BookMeta>> = repository.books.stateIn(
@@ -39,12 +42,25 @@ class LibraryViewModel(
     initialValue = emptyList(),
   )
 
+  val hasImportedModel: StateFlow<Boolean> = if (modelRepository != null) {
+    modelRepository.models
+      .map { it.isNotEmpty() }
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = modelRepository.models.value.isNotEmpty(),
+      )
+  } else {
+    MutableStateFlow(false).asStateFlow()
+  }
+
   private val _uiState = MutableStateFlow(LibraryUiState())
   val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
 
   init {
     viewModelScope.launch {
       repository.loadLibrary()
+      modelRepository?.loadModels()
     }
   }
 
@@ -154,10 +170,13 @@ class LibraryViewModel(
     }
   }
 
-  class Factory(private val repository: BookRepository) : ViewModelProvider.Factory {
+  class Factory(
+    private val repository: BookRepository,
+    private val modelRepository: TtsModelRepository? = null,
+  ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      return LibraryViewModel(repository) as T
+      return LibraryViewModel(repository, modelRepository) as T
     }
   }
 }

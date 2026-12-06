@@ -18,21 +18,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,9 +67,11 @@ import com.ketabkhan.app.ui.components.PdfPasswordSheet
 fun LibraryScreen(
   viewModel: LibraryViewModel,
   onOpenBook: (String) -> Unit,
+  onOpenModels: () -> Unit = {},
 ) {
   val books by viewModel.books.collectAsStateWithLifecycle()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val hasImportedModel by viewModel.hasImportedModel.collectAsStateWithLifecycle()
   val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
   val pdfPickerLauncher = rememberLauncherForActivityResult(
@@ -98,6 +105,29 @@ fun LibraryScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
+          }
+        },
+        actions = {
+          FilledTonalButton(
+            onClick = onOpenModels,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+              .padding(end = 8.dp)
+              .minimumInteractiveComponentSize()
+              .testTag("open_models_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.RecordVoiceOver,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = "مدل‌های صوتی",
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+              maxLines = 1,
+            )
           }
         },
         scrollBehavior = scrollBehavior,
@@ -159,10 +189,19 @@ fun LibraryScreen(
         }
 
         if (books.isEmpty() && !uiState.isImporting) {
-          Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
+          Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
           ) {
+            if (!hasImportedModel) {
+              NoVoiceModelGuideCard(
+                onOpenModelsClick = onOpenModels,
+                modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+              )
+            }
             EmptyLibraryState(onAddBookClick = launchPdfPicker)
           }
         } else {
@@ -173,6 +212,11 @@ fun LibraryScreen(
             contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
+            if (!hasImportedModel) {
+              item(key = "no_model_guide") {
+                NoVoiceModelGuideCard(onOpenModelsClick = onOpenModels)
+              }
+            }
             items(books, key = { it.id }) { book ->
               BookLibraryCard(
                 book = book,
@@ -203,6 +247,76 @@ fun LibraryScreen(
       onConfirmDelete = { viewModel.confirmDeleteBook() },
       onDismiss = { viewModel.dismissDeleteDialog() },
     )
+  }
+}
+
+@Composable
+private fun NoVoiceModelGuideCard(
+  onOpenModelsClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Card(
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(
+      containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+    ),
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("no_model_guide_card"),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer,
+          modifier = Modifier.size(40.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Default.RecordVoiceOver,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(9.dp),
+          )
+        }
+        Text(
+          text = "مدل صوتی فارسی هنوز وارد نشده است",
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      Text(
+        text = "اپلیکیشن «کتابخوان» کاملاً آفلاین است و هیچ مدلی دانلود نمی‌کند. برای معرفی مدل صوتی فارسی (خانوادهٔ cilla / Pocket-TTS)، بستهٔ مدل را از حافظهٔ دستگاه انتخاب و وارد کنید.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      OutlinedButton(
+        onClick = onOpenModelsClick,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+          .align(Alignment.End)
+          .minimumInteractiveComponentSize()
+          .testTag("guide_open_models_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Default.RecordVoiceOver,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+          text = "مدیریت و ورود مدل صوتی",
+          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+        )
+      }
+    }
   }
 }
 

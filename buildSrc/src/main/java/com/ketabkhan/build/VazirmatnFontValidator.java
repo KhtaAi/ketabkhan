@@ -1,232 +1,229 @@
 package com.ketabkhan.build;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
- * Validates Base64-encoded and decoded SFNT/TrueType/OpenType/TTC font payloads
- * for the Vazirmatn Persian font family before copying into Android res/font.
+ * Validates Base64-encoded and decoded SFNT/OTF/TTC font assets before build integration.
  */
 public final class VazirmatnFontValidator {
 
-  public static final int MIN_FONT_SIZE_BYTES = 20 * 1024;
-
-  public static final List<String> REQUIRED_FONT_BASES = Collections.unmodifiableList(
-      Arrays.asList("vazirmatn_regular", "vazirmatn_medium", "vazirmatn_bold")
-  );
-
-  private VazirmatnFontValidator() {}
-
-  public static final class FontValidationException extends RuntimeException {
-    public FontValidationException(String message) {
-      super(message);
-    }
-
-    public FontValidationException(String message, Throwable cause) {
-      super(message, cause);
-    }
-  }
-
-  public static final class ValidatedFontInfo {
-    public final int sizeBytes;
-    public final String signatureLabel;
-    public final int tableCount;
-    public final List<String> tableTags;
-
-    public ValidatedFontInfo(
-        int sizeBytes,
-        String signatureLabel,
-        int tableCount,
-        List<String> tableTags
-    ) {
-      this.sizeBytes = sizeBytes;
-      this.signatureLabel = signatureLabel;
-      this.tableCount = tableCount;
-      this.tableTags = tableTags;
-    }
-  }
-
-  public static final class DecodedFontResult {
-    public final byte[] bytes;
-    public final ValidatedFontInfo info;
-
-    public DecodedFontResult(byte[] bytes, ValidatedFontInfo info) {
-      this.bytes = bytes;
-      this.info = info;
-    }
-  }
-
-  public static DecodedFontResult decodeAndValidate(String rawContent, String fileName) {
-    String safeName = (fileName == null || fileName.isBlank()) ? "unknown.b64" : fileName;
-    if (rawContent == null) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: محتوای Base64 خالی یا نامعتبر است."
-      );
-    }
-
-    String cleaned = rawContent
-        .replace("\uFEFF", "")
-        .replace("\u200B", "")
-        .replace("\u200C", "")
-        .replace("\u200D", "")
-        .replaceAll("\\s+", "");
-
-    if (cleaned.isEmpty()) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: محتوای Base64 خالی است."
-      );
-    }
-
-    byte[] decoded;
-    try {
-      decoded = Base64.getDecoder().decode(cleaned);
-    } catch (IllegalArgumentException e) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: رمزگشایی Base64 ناموفق بود.",
-          e
-      );
-    }
-
-    ValidatedFontInfo info = validateFontBytes(decoded, safeName);
-    return new DecodedFontResult(decoded, info);
-  }
-
-  public static ValidatedFontInfo validateFontBytes(byte[] bytes, String fileName) {
-    String safeName = (fileName == null || fileName.isBlank()) ? "unknown.ttf" : fileName;
-    if (bytes == null || bytes.length < MIN_FONT_SIZE_BYTES) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: حجم فایل فونت کمتر از حداقل مجاز (۲۰ کیلوبایت) است."
-      );
-    }
-
-    String signatureLabel = identifySfntOrTtcSignature(bytes, 0);
-    if (signatureLabel == null) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: امضای فایل فونت (SFNT/TTC) نامعتبر است."
-      );
-    }
-
-    int sfntOffset = 0;
-    if ("ttcf".equals(signatureLabel)) {
-      if (bytes.length < 16) {
-        throw new FontValidationException(
-            "فایل مشکل‌دار: " + safeName + " | نوع مشکل: هدر مجموعه فونت TTC ناقص است."
-        );
-      }
-      long numFonts = readUInt32(bytes, 8);
-      if (numFonts < 1 || numFonts > 64) {
-        throw new FontValidationException(
-            "فایل مشکل‌دار: " + safeName + " | نوع مشکل: تعداد فونت‌های داخل TTC نامعتبر است."
-        );
-      }
-      long firstOffset = readUInt32(bytes, 12);
-      if (firstOffset < 12 || firstOffset + 12 > bytes.length) {
-        throw new FontValidationException(
-            "فایل مشکل‌دار: " + safeName + " | نوع مشکل: افست فونت داخلی TTC خارج از محدوده است."
-        );
-      }
-      sfntOffset = (int) firstOffset;
-      String innerSig = identifySfntSignature(bytes, sfntOffset);
-      if (innerSig == null) {
-        throw new FontValidationException(
-            "فایل مشکل‌دار: " + safeName + " | نوع مشکل: امضای فونت داخلی TTC نامعتبر است."
-        );
-      }
-    }
-
-    if (sfntOffset + 12 > bytes.length) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: هدر SFNT فونت ناقص است."
-      );
-    }
-
-    int numTables = ((bytes[sfntOffset + 4] & 0xFF) << 8) | (bytes[sfntOffset + 5] & 0xFF);
-    if (numTables < 4 || numTables > 128) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: تعداد جدول‌های SFNT نامعتبر است (" + numTables + ")."
-      );
-    }
-
-    long directoryEnd = sfntOffset + 12L + (numTables * 16L);
-    if (directoryEnd > bytes.length) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: جدول راهنمای SFNT از اندازهٔ فایل فراتر رفته است."
-      );
-    }
-
-    List<String> tableTags = new ArrayList<>(numTables);
-    for (int i = 0; i < numTables; i++) {
-      int recPos = sfntOffset + 12 + i * 16;
-      String tag = new String(bytes, recPos, 4, StandardCharsets.US_ASCII);
-      long offset = readUInt32(bytes, recPos + 8);
-      long length = readUInt32(bytes, recPos + 12);
-      if (offset + length > bytes.length) {
-        throw new FontValidationException(
-            "فایل مشکل‌دار: " + safeName + " | نوع مشکل: جدول '" + tag + "' خارج از محدودهٔ فایل است."
-        );
-      }
-      tableTags.add(tag);
-    }
-
-    if (!tableTags.contains("head")) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: جدول الزامی head یافت نشد."
-      );
-    }
-    if (!tableTags.contains("cmap")) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: جدول الزامی cmap یافت نشد."
-      );
-    }
-    if (!tableTags.contains("glyf") && !tableTags.contains("CFF ") && !tableTags.contains("CFF2")) {
-      throw new FontValidationException(
-          "فایل مشکل‌دار: " + safeName + " | نوع مشکل: جدول خطوط بیرونی glyf/CFF یافت نشد."
-      );
-    }
-
-    return new ValidatedFontInfo(
-        bytes.length,
-        signatureLabel,
-        numTables,
-        Collections.unmodifiableList(tableTags)
+    public static final List<String> REQUIRED_FONT_BASES = List.of(
+            "vazirmatn_regular",
+            "vazirmatn_medium",
+            "vazirmatn_bold"
     );
-  }
 
-  private static String identifySfntOrTtcSignature(byte[] bytes, int offset) {
-    if (offset + 4 > bytes.length) return null;
-    if (bytes[offset] == 't' && bytes[offset + 1] == 't' &&
-        bytes[offset + 2] == 'c' && bytes[offset + 3] == 'f') {
-      return "ttcf";
-    }
-    return identifySfntSignature(bytes, offset);
-  }
+    public static final int MIN_FONT_SIZE_BYTES = 20 * 1024;
+    private static final int MIN_TABLE_COUNT = 4;
+    private static final int MAX_TABLE_COUNT = 128;
 
-  private static String identifySfntSignature(byte[] bytes, int offset) {
-    if (offset + 4 > bytes.length) return null;
-    int b0 = bytes[offset] & 0xFF;
-    int b1 = bytes[offset + 1] & 0xFF;
-    int b2 = bytes[offset + 2] & 0xFF;
-    int b3 = bytes[offset + 3] & 0xFF;
-    if (b0 == 0x00 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) {
-      return "0x00010000";
+    private VazirmatnFontValidator() {
     }
-    if (b0 == 'O' && b1 == 'T' && b2 == 'T' && b3 == 'O') {
-      return "OTTO";
-    }
-    if (b0 == 't' && b1 == 'r' && b2 == 'u' && b3 == 'e') {
-      return "true";
-    }
-    return null;
-  }
 
-  private static long readUInt32(byte[] bytes, int offset) {
-    return ((bytes[offset] & 0xFFL) << 24)
-        | ((bytes[offset + 1] & 0xFFL) << 16)
-        | ((bytes[offset + 2] & 0xFFL) << 8)
-        | (bytes[offset + 3] & 0xFFL);
-  }
+    public static final class FontValidationException extends RuntimeException {
+        public FontValidationException(String message) {
+            super(message);
+        }
+
+        public FontValidationException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    public static final class ValidatedFontInfo {
+        public final int sizeBytes;
+        public final String signatureLabel;
+        public final int tableCount;
+        public final List<String> tableTags;
+
+        public ValidatedFontInfo(int sizeBytes, String signatureLabel, int tableCount, List<String> tableTags) {
+            this.sizeBytes = sizeBytes;
+            this.signatureLabel = signatureLabel;
+            this.tableCount = tableCount;
+            this.tableTags = Collections.unmodifiableList(new ArrayList<>(tableTags));
+        }
+    }
+
+    public static final class DecodedFontResult {
+        public final byte[] bytes;
+        public final ValidatedFontInfo info;
+
+        public DecodedFontResult(byte[] bytes, ValidatedFontInfo info) {
+            this.bytes = bytes;
+            this.info = info;
+        }
+    }
+
+    public static DecodedFontResult decodeAndValidate(String rawContent, String fileName) {
+        if (rawContent == null) {
+            throw new FontValidationException(
+                    "خطا در «" + fileName + "»: محتوای Base64 خالی است."
+            );
+        }
+        String sanitized = rawContent
+                .replace("\uFEFF", "")
+                .replace("\u200B", "")
+                .replace("\u200C", "")
+                .replace("\u200D", "")
+                .replaceAll("\\s+", "");
+
+        if (sanitized.isEmpty()) {
+            throw new FontValidationException(
+                    "خطا در «" + fileName + "»: فایل Base64 پس از پاکسازی خالی است."
+            );
+        }
+
+        final byte[] decoded;
+        try {
+            decoded = Base64.getDecoder().decode(sanitized);
+        } catch (IllegalArgumentException e) {
+            throw new FontValidationException(
+                    "خطا در «" + fileName + "»: رشتهٔ Base64 معتبر نیست.", e
+            );
+        }
+
+        ValidatedFontInfo info = validateFontBytes(decoded, fileName);
+        return new DecodedFontResult(decoded, info);
+    }
+
+    public static ValidatedFontInfo validateFontBytes(byte[] bytes, String fileName) {
+        if (bytes == null || bytes.length == 0) {
+            throw new FontValidationException(
+                    "فایل «" + fileName + "» خالی است؛ حداقل اندازهٔ مجاز ۲۰ کیلوبایت است."
+            );
+        }
+        if (bytes.length < MIN_FONT_SIZE_BYTES) {
+            throw new FontValidationException(
+                    "حجم فایل «" + fileName + "» (" + bytes.length + " بایت) کمتر از حداقل مجاز ۲۰ کیلوبایت است."
+            );
+        }
+
+        String sigLabel = identifySignature(bytes);
+        if (sigLabel == null) {
+            throw new FontValidationException(
+                    "امضای ۴ بایتی فایل «" + fileName + "» معتبر نیست (فونت TrueType/OpenType/TTC یافت نشد)."
+            );
+        }
+
+        int sfntOffset = 0;
+        if ("ttcf".equals(sigLabel)) {
+            if (bytes.length < 16) {
+                throw new FontValidationException(
+                        "سرآیند کلکسیون TTC در فایل «" + fileName + "» ناقص است."
+                );
+            }
+            ByteBuffer ttcHeader = ByteBuffer.wrap(bytes, 4, 12).order(ByteOrder.BIG_ENDIAN);
+            int ttcVersion = ttcHeader.getInt();
+            int numFonts = ttcHeader.getInt();
+            int firstFontOffset = ttcHeader.getInt();
+            if ((ttcVersion != 0x00010000 && ttcVersion != 0x00020000) || numFonts <= 0) {
+                throw new FontValidationException(
+                        "نسخه یا تعداد فونت در کلکسیون TTC فایل «" + fileName + "» نامعتبر است."
+                );
+            }
+            if (firstFontOffset < 12 || firstFontOffset + 12 > bytes.length) {
+                throw new FontValidationException(
+                        "آفست فونت نخست در کلکسیون TTC فایل «" + fileName + "» خارج از محدوده است."
+                );
+            }
+            String innerSig = identifySfntOnlySignature(bytes, firstFontOffset);
+            if (innerSig == null) {
+                throw new FontValidationException(
+                        "امضای فونت درونی در کلکسیون TTC فایل «" + fileName + "» نامعتبر است."
+                );
+            }
+            sfntOffset = firstFontOffset;
+        }
+
+        if (sfntOffset + 12 > bytes.length) {
+            throw new FontValidationException(
+                    "سرآیند SFNT در فایل «" + fileName + "» ناقص است."
+            );
+        }
+
+        int tableCount = ((bytes[sfntOffset + 4] & 0xFF) << 8) | (bytes[sfntOffset + 5] & 0xFF);
+        if (tableCount < MIN_TABLE_COUNT || tableCount > MAX_TABLE_COUNT) {
+            throw new FontValidationException(
+                    "تعداد جدول‌های فونت در «" + fileName + "» نامعقول است (" + tableCount + ")."
+            );
+        }
+
+        long directoryEnd = (long) sfntOffset + 12L + (long) tableCount * 16L;
+        if (directoryEnd > bytes.length) {
+            throw new FontValidationException(
+                    "فهرست جدول‌های فونت در «" + fileName + "» از طول فایل فراتر می‌رود."
+            );
+        }
+
+        List<String> tableTags = new ArrayList<>(tableCount);
+        Set<String> tagSet = new HashSet<>();
+        for (int i = 0; i < tableCount; i++) {
+            int recOffset = sfntOffset + 12 + i * 16;
+            String tag = new String(bytes, recOffset, 4, StandardCharsets.US_ASCII);
+            long tableOffset = readUInt32BE(bytes, recOffset + 8);
+            long tableLength = readUInt32BE(bytes, recOffset + 12);
+            if (tableOffset < 0 || tableLength <= 0 || tableOffset + tableLength > bytes.length) {
+                throw new FontValidationException(
+                        "محدودهٔ جدول «" + tag + "» در فایل «" + fileName + "» نامعتبر است."
+                );
+            }
+            tableTags.add(tag);
+            tagSet.add(tag);
+        }
+
+        if (!tagSet.contains("head")) {
+            throw new FontValidationException(
+                    "جدول الزامی «head» در فایل «" + fileName + "» یافت نشد."
+            );
+        }
+        if (!tagSet.contains("cmap")) {
+            throw new FontValidationException(
+                    "جدول الزامی «cmap» در فایل «" + fileName + "» یافت نشد."
+            );
+        }
+        boolean hasOutlines = tagSet.contains("glyf") || tagSet.contains("CFF ") || tagSet.contains("CFF2");
+        if (!hasOutlines) {
+            throw new FontValidationException(
+                    "جدول خطوط حروف (glyf/CFF) در فایل «" + fileName + "» یافت نشد."
+            );
+        }
+
+        return new ValidatedFontInfo(bytes.length, sigLabel, tableCount, tableTags);
+    }
+
+    private static String identifySignature(byte[] bytes) {
+        if (bytes.length < 4) return null;
+        if (bytes[0] == 't' && bytes[1] == 't' && bytes[2] == 'c' && bytes[3] == 'f') {
+            return "ttcf";
+        }
+        return identifySfntOnlySignature(bytes, 0);
+    }
+
+    private static String identifySfntOnlySignature(byte[] bytes, int offset) {
+        if (offset + 4 > bytes.length) return null;
+        if (bytes[offset] == 0x00 && bytes[offset + 1] == 0x01
+                && bytes[offset + 2] == 0x00 && bytes[offset + 3] == 0x00) {
+            return "0x00010000";
+        }
+        String ascii = new String(bytes, offset, 4, StandardCharsets.US_ASCII);
+        if ("OTTO".equals(ascii) || "true".equals(ascii)) {
+            return ascii;
+        }
+        return null;
+    }
+
+    private static long readUInt32BE(byte[] bytes, int offset) {
+        return ((long) (bytes[offset] & 0xFF) << 24)
+                | ((long) (bytes[offset + 1] & 0xFF) << 16)
+                | ((long) (bytes[offset + 2] & 0xFF) << 8)
+                | ((long) (bytes[offset + 3] & 0xFF));
+    }
 }

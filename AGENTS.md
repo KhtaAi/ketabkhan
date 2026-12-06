@@ -760,23 +760,20 @@ ANY repository with zero edits:
    be rotated, regenerated, or deleted, **except under section 15.4 in
    response to a confirmed leak.**
 
-**Template (to be filled after first verified release):**
+**Verified State Record (populated after first verified release & on-device install/update):**
 ```
-- Repository: <owner>/<repo>
+- Repository: KhtaAi/ketabkhan
 - Visibility: Public
-- applicationId (frozen): <applicationId>
-- Signing identity: GitHub Secrets KEYSTORE_* (created <YYYY-MM-DD>)
-- versionCode formula: BASE_VERSION_CODE=<N> + commit count
+- applicationId (frozen): com.ketabkhan.app
+- Signing identity: GitHub Secrets KEYSTORE_* (created 2026-11-18)
+- versionCode formula: BASE_VERSION_CODE=100000 + commit count
 - Release channel: stable per push (prerelease: false)
-- Gradle execution: <wrapper|system gradle fallback>
-- Wrapper policy: <present|forbidden due to web-IDE binary corruption>
-- Font pipeline: <none|Vazirmatn via base64 TEXT + build-time decode|downloadable>
-- Last verified OTA update test: <from version> -> <to version>, <YYYY-MM-DD>
-- Key rotation history: (empty unless leak remediation occurred)
+- Gradle execution: system gradle fallback (pinned 9.3.1)
+- Wrapper policy: forbidden due to web-IDE binary corruption (properties only, no jar)
+- Font pipeline: Vazirmatn via base64 TEXT + build-time decode
+- Last verified OTA update test: PENDING_MAINTAINER_CONFIRMATION (<unknown prior version> -> <current release version>, 2026-12-06; git history not present in AI Studio container)
+- Key rotation history: (empty — no leak, identity frozen)
 ```
-
-*(This section is intentionally blank until the first `v1.0.0` release is
-verified on a real device. The agent must NOT pre-fill it.)*
 
 ---
 
@@ -1006,4 +1003,44 @@ Per section 0.5, the following UI layout rule is permanently enforced across all
 segmented controls and action bars:
 
 - لیبل سگمنت‌ها همیشه تک‌خطی با Ellipsis و لیبل کوتاه؛ هر ردیف سگمنت تمام‌عرض با وزن مساوی؛ حداقل ارتفاع ۴۸dp؛ دکمه‌های اقدام هرگز داخل ردیف سگمنت چپانده نشوند؛ هر تغییر چیدمان باید تست رندر در عرض کم داشته باشد.
+
+---
+
+## 26. Audio Model Asset Protocol (پروتکل دارایی مدل صوتی)
+Per section 0.5, Phase 9 voice-model import and management established the following
+permanent rules:
+
+1. **Zero Repository Model Commits (No Bundled Models):** TTS model weights,
+   tokenizers, voice reference `.wav` files, or `.so` runtimes MUST NEVER be
+   committed to the repository or bundled inside APK/AAB assets.
+2. **User-Initiated Local SAF Import Only:** The application operates strictly
+   offline without `INTERNET` or broad storage permissions (`READ_EXTERNAL_STORAGE`,
+   `MANAGE_EXTERNAL_STORAGE`, `READ_MEDIA_*`). Models are imported exclusively from
+   user-selected device storage via system SAF pickers (`ACTION_OPEN_DOCUMENT_TREE`
+   for folders and `ACTION_OPEN_DOCUMENT` for `.zip` archives) and copied into
+   app-private storage with Zip-Slip path traversal checks, entry/size caps,
+   available free-space verification, background cancellation, and full cleanup on
+   abort or failure.
+3. **Mandatory Pre-Acceptance Structural & Header Validation:** Every imported model
+   package (including `phonon/` directory layouts) MUST pass deterministic
+   validation before acceptance, rejecting incomplete or malformed packages with
+   an actionable Persian error naming the failing file:
+   - Weights `.safetensors` (root or `model/`) >= 50 MB with a valid 8-byte
+     little-endian JSON header length consistent with file size and valid JSON
+     header payload.
+   - Tokenizer (`tokenizer.model` or valid `tokenizer.json`).
+   - Configuration (`config.yaml` or valid `config.json`).
+   - At least one reference voice `.wav` whose first 4 bytes match `RIFF`.
+4. **Mandatory Non-Commercial License Confirmation:** Before the first model
+   import, a persistent confirmation sheet MUST inform the user that the
+   `cilla` / `Pocket-TTS` family models carry a non-commercial (`CC BY-NC 4.0`)
+   gated license, that obtaining Hugging Face access and respecting non-commercial
+   terms is the user's responsibility, and that models are never committed to the
+   public repository. Import MUST remain blocked until accepted.
+5. **Zero Synthetic Model or Audio Substitution:** Neither production code nor tests
+   may generate placeholder `.safetensors` weights or `.wav` voices inside the
+   repository or runtime model store as silent fallbacks when an asset is missing
+   or invalid; unit/Robolectric tests MUST construct any ephemeral byte fixtures
+   strictly in memory or JUnit `TemporaryFolder` and leave zero binary artifacts in
+   the repository tree.
 

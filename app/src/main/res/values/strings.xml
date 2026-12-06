@@ -9,4 +9,5 @@
     <string name="select_page_range">انتخاب بازهٔ صفحات</string>
     <string name="read_aloud">خواندن صوتی</string>
     <string name="export_mp3">خروجی MP3</string>
+    <string name="voice_models">مدل‌های صوتی</string>
 </resources>

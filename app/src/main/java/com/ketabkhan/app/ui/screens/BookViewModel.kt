@@ -139,6 +139,24 @@ class BookViewModel(
 
   init {
     loadBook()
+    viewModelScope.launch {
+      ttsEngine.engineState.collect { availability ->
+        val current = _uiState.value as? BookUiState.Loaded ?: return@collect
+        if (current.ttsAvailability != availability) {
+          _uiState.value = current.copy(ttsAvailability = availability)
+        }
+      }
+    }
+  }
+
+  fun refreshTtsAvailability() {
+    viewModelScope.launch {
+      val availability = ttsEngine.checkAvailability()
+      val current = _uiState.value as? BookUiState.Loaded ?: return@launch
+      if (current.ttsAvailability != availability) {
+        _uiState.value = current.copy(ttsAvailability = availability)
+      }
+    }
   }
 
   private fun loadBook() {
@@ -190,6 +208,7 @@ class BookViewModel(
   fun setTextSource(source: BookTextSource) {
     val current = _uiState.value as? BookUiState.Loaded ?: return
     if (current.textSource == source) return
+    _uiState.value = current.copy(textSource = source)
     viewModelScope.launch {
       val summary = computeRangeSummary(
         pages = current.content.pages,
@@ -199,10 +218,9 @@ class BookViewModel(
         readingSettings = current.readingSettings,
       )
       val latest = _uiState.value as? BookUiState.Loaded ?: return@launch
-      _uiState.value = latest.copy(
-        textSource = source,
-        rangeSummary = summary,
-      )
+      if (latest.textSource == source) {
+        _uiState.value = latest.copy(rangeSummary = summary)
+      }
     }
   }
 

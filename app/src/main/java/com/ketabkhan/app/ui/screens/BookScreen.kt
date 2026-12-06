@@ -82,11 +82,16 @@ import com.ketabkhan.app.ui.components.WarningBanner
 fun BookScreen(
   viewModel: BookViewModel,
   onNavigateBack: () -> Unit,
+  onOpenModels: (() -> Unit)? = null,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val isSearchActive by viewModel.isSearchActive.collectAsStateWithLifecycle()
   val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
   val scrollToPageEvent by viewModel.scrollToPageEvent.collectAsStateWithLifecycle()
+
+  LaunchedEffect(viewModel) {
+    viewModel.refreshTtsAvailability()
+  }
 
   var showRangePicker by rememberSaveable { mutableStateOf(false) }
   var showReadingSettings by rememberSaveable { mutableStateOf(false) }
@@ -174,7 +179,10 @@ fun BookScreen(
     },
     bottomBar = {
       if (loadedState != null) {
-        TtsActionFooter(ttsAvailability = loadedState.ttsAvailability)
+        TtsActionFooter(
+          ttsAvailability = loadedState.ttsAvailability,
+          onOpenModels = onOpenModels,
+        )
       }
     },
   ) { innerPadding ->

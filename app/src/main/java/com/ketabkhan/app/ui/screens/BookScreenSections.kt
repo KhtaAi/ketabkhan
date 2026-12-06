@@ -25,8 +25,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -678,11 +680,10 @@ private fun SkippedBlockCard(
 @Composable
 internal fun TtsActionFooter(
   ttsAvailability: TtsAvailability,
+  onOpenModels: (() -> Unit)? = null,
 ) {
-  val disabledReason = when (ttsAvailability) {
-    is TtsAvailability.Ready -> null
-    is TtsAvailability.Unavailable -> ttsAvailability.reason
-  }
+  val unavailable = ttsAvailability as? TtsAvailability.Unavailable
+  val disabledReason = unavailable?.reason
 
   Surface(
     tonalElevation = 3.dp,
@@ -727,6 +728,22 @@ internal fun TtsActionFooter(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.testTag("tts_unavailable_reason"),
         )
+      }
+
+      if (unavailable != null && unavailable.missingModel && onOpenModels != null) {
+        OutlinedButton(
+          onClick = onOpenModels,
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .align(Alignment.End)
+            .minimumInteractiveComponentSize()
+            .testTag("tts_footer_open_models_button"),
+        ) {
+          Text(
+            text = "ورود مدل صوتی",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+          )
+        }
       }
     }
   }
