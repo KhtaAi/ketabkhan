@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.GraphicEq
@@ -53,9 +54,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -63,7 +66,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ketabkhan.app.data.model.ModelImportProgress
+import com.ketabkhan.app.data.model.ModelImportSource
 import com.ketabkhan.app.data.model.ModelManifest
+import com.ketabkhan.app.data.model.remote.ModelDownloadProgress
 import com.ketabkhan.app.domain.text.PersianDigits
 import com.ketabkhan.app.ui.components.ErrorBanner
 import com.ketabkhan.app.ui.components.KetabkhanPrimaryButton
@@ -79,6 +84,17 @@ fun ModelsScreen(
   val activeModelId by viewModel.activeModelId.collectAsStateWithLifecycle()
   val isLicenseAccepted by viewModel.isLicenseAccepted.collectAsStateWithLifecycle()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+  val view = LocalView.current
+  DisposableEffect(view, uiState.isDownloading) {
+    val previous = view.keepScreenOn
+    if (uiState.isDownloading) {
+      view.keepScreenOn = true
+    }
+    onDispose {
+      view.keepScreenOn = previous
+    }
+  }
 
   val folderPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocumentTree(),
@@ -139,13 +155,13 @@ fun ModelsScreen(
       )
     },
     floatingActionButton = {
-      if (models.isNotEmpty() && !uiState.isImporting) {
+      if (models.isNotEmpty() && !uiState.isImporting && !uiState.isDownloading) {
         ExtendedFloatingActionButton(
           onClick = { viewModel.onImportButtonClicked() },
           icon = { Icon(Icons.Default.Add, contentDescription = null) },
           text = {
             Text(
-              text = "ایمپورت مدل",
+              text = "افزودن مدل",
               style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
             )
           },
@@ -180,6 +196,16 @@ fun ModelsScreen(
           }
         }
 
+        AnimatedVisibility(visible = uiState.downloadProgress != null) {
+          uiState.downloadProgress?.let { progress ->
+            ModelDownloadProgressCard(
+              progress = progress,
+              onCancel = { viewModel.cancelDownload() },
+              modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
+            )
+          }
+        }
+
         AnimatedVisibility(visible = uiState.errorMessage != null) {
           uiState.errorMessage?.let { error ->
             ErrorBanner(
@@ -204,7 +230,7 @@ fun ModelsScreen(
           }
         }
 
-        if (models.isEmpty() && !uiState.isImporting) {
+        if (models.isEmpty() && !uiState.isImporting && !uiState.isDownloading) {
           Box(
             modifier = Modifier
               .fillMaxSize()
@@ -213,6 +239,7 @@ fun ModelsScreen(
           ) {
             EmptyModelsState(
               onImportClick = { viewModel.onImportButtonClicked() },
+              onDownloadHfClick = { viewModel.onDownloadFromHuggingFaceClicked() },
             )
           }
         } else {
@@ -267,7 +294,25 @@ fun ModelsScreen(
           )
         )
       },
+      onDownloadFromHuggingFace = {
+        viewModel.onDownloadFromHuggingFaceClicked()
+      },
       onDismiss = { viewModel.dismissImportSheet() },
+    )
+  }
+
+  if (uiState.showDownloadSheet) {
+    ModelDownloadSheet(
+      state = uiState.hfDownload,
+      onRepoChange = { viewModel.onHfRepoInputChanged(it) },
+      onRevisionChange = { viewModel.onHfRevisionInputChanged(it) },
+      onTokenChange = { viewModel.onHfTokenInputChanged(it) },
+      onRememberTokenChange = { viewModel.onHfRememberTokenChanged(it) },
+      onClearSavedToken = { viewModel.clearSavedHfToken() },
+      onSelectionChange = { viewModel.onHfSelectionChanged(it) },
+      onFetchFileTree = { viewModel.fetchHuggingFaceFileTree() },
+      onConfirmDownload = { viewModel.confirmAndStartHuggingFaceDownload() },
+      onDismiss = { viewModel.dismissDownloadSheet() },
     )
   }
 
@@ -283,6 +328,7 @@ fun ModelsScreen(
 @Composable
 private fun EmptyModelsState(
   onImportClick: () -> Unit,
+  onDownloadHfClick: () -> Unit,
 ) {
   Column(
     modifier = Modifier
@@ -314,7 +360,7 @@ private fun EmptyModelsState(
     )
 
     Text(
-      text = "این برنامه کاملاً آفلاین است و هیچ مدلی دانلود نمی‌کند. بستهٔ مدل فارسی (خانوادهٔ cilla / Pocket-TTS) را از حافظهٔ دستگاه به‌صورت پوشه یا فایل ZIP انتخاب کنید.",
+      text = "این برنامه آفلاین‌محور است. می‌توانید بستهٔ مدل فارسی (خانوادهٔ cilla / Pocket-TTS) را از حافظهٔ دستگاه (پوشه یا فایل ZIP) انتخاب کنید یا به‌درخواست خود از هاگینگ‌فیس دانلود نمایید.",
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       textAlign = TextAlign.Center,
@@ -337,7 +383,7 @@ private fun EmptyModelsState(
           color = MaterialTheme.colorScheme.primary,
         )
         Text(
-          text = "• فایل وزن‌ها با پسوند safetensors. (در ریشه یا زیرپوشهٔ model) با حجم حداقل ۵۰ مگابایت",
+          text = "• فایل وزن‌ها با پسوند safetensors. (در ریشه یا زیرپوشهٔ model / phonon) با حجم حداقل ۵۰ مگابایت",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -366,6 +412,15 @@ private fun EmptyModelsState(
       modifier = Modifier
         .fillMaxWidth()
         .testTag("import_model_empty_button"),
+    )
+
+    KetabkhanSecondaryButton(
+      text = "دانلود از هاگینگ‌فیس",
+      onClick = onDownloadHfClick,
+      icon = Icons.Default.CloudDownload,
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("download_hf_empty_button"),
     )
   }
 }
@@ -493,6 +548,10 @@ private fun ModelManifestCard(
         ModelMetaChip(label = PersianDigits.formatPersianDate(model.importedAtMillis))
         if (model.phononRelativePath != null) {
           ModelMetaChip(label = "ساختار phonon")
+        }
+        if (model.importSource == ModelImportSource.HUGGING_FACE && !model.sourceRepoId.isNullOrBlank()) {
+          val revSuffix = model.sourceRevision?.let { " ($it)" }.orEmpty()
+          ModelMetaChip(label = "${model.sourceRepoId}$revSuffix")
         }
       }
 
@@ -636,6 +695,120 @@ private fun ModelImportProgressCard(
           modifier = Modifier
             .minimumInteractiveComponentSize()
             .testTag("cancel_model_import_button"),
+        ) {
+          Text("لغو", style = MaterialTheme.typography.labelMedium)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ModelDownloadProgressCard(
+  progress: ModelDownloadProgress,
+  onCancel: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Card(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("model_download_progress_card"),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(
+      containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+    ),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = progress.phaseLabel,
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+          color = MaterialTheme.colorScheme.onPrimaryContainer,
+          modifier = Modifier.weight(1f),
+        )
+        Text(
+          text = "فایل ${PersianDigits.formatInt(progress.currentFileIndex)} از ${PersianDigits.formatInt(progress.totalFiles)}",
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+          color = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+      }
+
+      val overallFraction = progress.overallFraction
+      if (overallFraction != null) {
+        LinearProgressIndicator(
+          progress = { overallFraction },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp),
+        )
+      } else {
+        LinearProgressIndicator(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp),
+        )
+      }
+
+      val fileFraction = progress.currentFileFraction
+      if (fileFraction != null && progress.totalFiles > 1) {
+        LinearProgressIndicator(
+          progress = { fileFraction },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(4.dp),
+        )
+      }
+
+      Text(
+        text = "در طول دانلود صفحه روشن می‌ماند؛ خروج از صفحه ممکن است دانلود را متوقف کند.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onPrimaryContainer,
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        val detail = buildString {
+          if (progress.currentFilePath.isNotBlank()) {
+            append(progress.currentFilePath.substringAfterLast('/'))
+          }
+          if (progress.totalExpectedBytes > 0L) {
+            if (isNotEmpty()) append(" • ")
+            append(PersianDigits.formatFileSize(progress.totalDownloadedBytes))
+            append(" / ")
+            append(PersianDigits.formatFileSize(progress.totalExpectedBytes))
+          } else if (progress.totalDownloadedBytes > 0L) {
+            if (isNotEmpty()) append(" • ")
+            append(PersianDigits.formatFileSize(progress.totalDownloadedBytes))
+          }
+          if (progress.attempt > 1) {
+            append(" (تلاش ${PersianDigits.formatInt(progress.attempt)})")
+          }
+        }.ifBlank { "در حال دانلود..." }
+
+        Text(
+          text = detail,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onPrimaryContainer,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(
+          onClick = onCancel,
+          modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag("cancel_model_download_button"),
         ) {
           Text("لغو", style = MaterialTheme.typography.labelMedium)
         }

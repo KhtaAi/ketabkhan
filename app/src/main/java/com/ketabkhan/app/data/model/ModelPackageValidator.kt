@@ -385,6 +385,8 @@ class ModelPackageValidator(
           "tokenizer",
           "voices",
           "voice",
+          "prompts",
+          "prompt",
           "audio",
           "wav",
           "wavs",

@@ -1012,15 +1012,20 @@ permanent rules:
 
 1. **Zero Repository Model Commits (No Bundled Models):** TTS model weights,
    tokenizers, voice reference `.wav` files, or `.so` runtimes MUST NEVER be
-   committed to the repository or bundled inside APK/AAB assets.
-2. **User-Initiated Local SAF Import Only:** The application operates strictly
-   offline without `INTERNET` or broad storage permissions (`READ_EXTERNAL_STORAGE`,
-   `MANAGE_EXTERNAL_STORAGE`, `READ_MEDIA_*`). Models are imported exclusively from
-   user-selected device storage via system SAF pickers (`ACTION_OPEN_DOCUMENT_TREE`
-   for folders and `ACTION_OPEN_DOCUMENT` for `.zip` archives) and copied into
-   app-private storage with Zip-Slip path traversal checks, entry/size caps,
-   available free-space verification, background cancellation, and full cleanup on
-   abort or failure.
+   committed to the repository or bundled inside APK/AAB assets (both SAF imports
+   and Hugging Face downloads store packages solely in app-private storage at
+   runtime).
+2. **Offline-First Operation With SAF & Explicit Hugging Face Import Only:** The
+   application operates strictly **offline-first («آفلاین‌محور»)** without broad
+   storage permissions (`READ_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE`,
+   `READ_MEDIA_*`), `FOREGROUND_SERVICE`, or `POST_NOTIFICATIONS`. Voice models
+   are acquired exclusively either from user-selected device storage via system SAF
+   pickers (`ACTION_OPEN_DOCUMENT_TREE` for folders and `ACTION_OPEN_DOCUMENT` for
+   `.zip` archives, with Zip-Slip path traversal checks and entry/size caps) OR via
+   explicit user-initiated download strictly from the Hugging Face domain
+   (`huggingface.co`) under the `INTERNET` permission—with zero background telemetry,
+   auto-checkers, or unrelated network requests—preceded by available free-space
+   verification, background cancellation, and full cleanup on abort or failure.
 3. **Mandatory Pre-Acceptance Structural & Header Validation:** Every imported model
    package (including `phonon/` directory layouts) MUST pass deterministic
    validation before acceptance, rejecting incomplete or malformed packages with
@@ -1032,15 +1037,63 @@ permanent rules:
    - Configuration (`config.yaml` or valid `config.json`).
    - At least one reference voice `.wav` whose first 4 bytes match `RIFF`.
 4. **Mandatory Non-Commercial License Confirmation:** Before the first model
-   import, a persistent confirmation sheet MUST inform the user that the
-   `cilla` / `Pocket-TTS` family models carry a non-commercial (`CC BY-NC 4.0`)
+   import or download, a persistent confirmation sheet MUST inform the user that
+   the `cilla` / `Pocket-TTS` family models carry a non-commercial (`CC BY-NC 4.0`)
    gated license, that obtaining Hugging Face access and respecting non-commercial
    terms is the user's responsibility, and that models are never committed to the
-   public repository. Import MUST remain blocked until accepted.
+   public repository. Import and download MUST remain blocked until accepted.
 5. **Zero Synthetic Model or Audio Substitution:** Neither production code nor tests
    may generate placeholder `.safetensors` weights or `.wav` voices inside the
    repository or runtime model store as silent fallbacks when an asset is missing
    or invalid; unit/Robolectric tests MUST construct any ephemeral byte fixtures
    strictly in memory or JUnit `TemporaryFolder` and leave zero binary artifacts in
    the repository tree.
+
+---
+
+## 27. Model Download Protocol (پروتکل دانلود مدل)
+Per section 0.5, Phase 10 in-app Hugging Face model download integration established
+the following mandatory security, reliability, and hygiene rules:
+
+1. **User Access Token Confidentiality & Ephemeral Default:**
+   - The user's Hugging Face personal access token is a **sensitive secret**. It
+     MUST NEVER be logged (`Log.*`), included in exception messages, displayed in
+     model manifests/titles, or appended to URLs or query parameters.
+   - HTTP authentication MUST send the token exclusively via the `Authorization:
+     Bearer <token>` header ONLY to Hugging Face hosts (`huggingface.co` / `hf.co`)
+     and MUST strip the `Authorization` header on any cross-host CDN/S3 redirect.
+   - Persistence («به‌خاطر سپردن توکن») MUST default to **OFF** (memory-only for
+     the active ViewModel session and wiped in `onCleared()`). If explicitly
+     enabled by the user, the token MUST be stored only in app-private storage
+     (encrypted with Android Keystore AES-GCM when available) alongside an explicit
+     one-tap «پاک کردن توکن ذخیره‌شده» action.
+2. **Domain Isolation & Zero Unrequested Network Traffic:** The `INTERNET`
+   permission MUST be used solely for explicit user-triggered repository tree
+   discovery and model file download from Hugging Face domains. No analytics,
+   update pings, Crashlytics, or background network sync may be initiated.
+3. **Revision Pinning & Filtered Plan Preview Before Download:**
+   - The download client MUST support pinning a branch/tag or explicit commit SHA
+     (`revision`, defaulting to `main`) and safely extract `owner/repo` from full
+     `huggingface.co` URLs while rejecting arbitrary external hosts and unsafe
+     relative paths (`..`, leading `/`, `\`, NUL bytes).
+   - Default component filtering MUST select only `phonon/` assets and `prompts/*.wav`
+     reference voices while excluding `samples/`, Python scripts (`*.py`), and
+     README/documentation files, unless overridden by the user.
+   - Before any file bytes are downloaded, the UI MUST present the filtered file
+     list, per-file/total sizes, Wi-Fi recommendation, and free-space check, blocking
+     execution if device storage is insufficient and awaiting explicit user
+     confirmation.
+4. **Sequential Resumable Transfer & Full Abort Cleanup:** Files MUST be downloaded
+   sequentially on `Dispatchers.IO` with per-file and overall progress, HTTP `Range`
+   resume where supported, up to 3 backoff retries for transient failures, `keepScreenOn`
+   protection during active transfer, and instant coroutine cancellation. Any abort,
+   error, or cancellation MUST immediately delete all `.staging_*` and `.part`
+   temporary artifacts.
+5. **Mandatory Size, SHA-256 & Structural Verification:** Every downloaded LFS/linked
+   file MUST match its expected size and SHA-256 digest (when provided by Hugging
+   Face metadata or `X-Linked-ETag`), and the complete staged directory MUST pass
+   `ModelPackageValidator` (Section 26.3) before registration in `TtsModelRepository`
+   with `HUGGING_FACE` source, `sourceRepoId`, `sourceRevision`, and `importedAtMillis`.
+   Offline unit/Robolectric tests MUST use a local loopback `HttpServer` and never
+   hit the live internet.
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material3.Card
@@ -40,6 +41,7 @@ import com.ketabkhan.app.ui.components.KetabkhanSecondaryButton
 fun ModelImportSheet(
   onPickFolder: () -> Unit,
   onPickZip: () -> Unit,
+  onDownloadFromHuggingFace: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -56,23 +58,31 @@ fun ModelImportSheet(
         .navigationBarsPadding()
         .padding(horizontal = 24.dp, vertical = 16.dp)
         .testTag("model_import_sheet"),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-          text = "ورود مدل صوتی از حافظهٔ دستگاه",
+          text = "افزودن مدل صوتی فارسی",
           style = MaterialTheme.typography.titleLarge,
         )
         Text(
-          text = "روش انتخاب بستهٔ مدل را برگزینید. بسته باید شامل فایل وزن‌ها (safetensors. با حجم حداقل ۵۰ مگابایت)، توکنایزر (tokenizer.model یا tokenizer.json)، پیکربندی (config.yaml یا config.json) و دست‌کم یک صدای مرجع (wav.) باشد.",
+          text = "می‌توانید بستهٔ مدل را از حافظهٔ دستگاه وارد کنید یا به‌درخواست خود مستقیماً از هاگینگ‌فیس دانلود کنید.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
 
       ImportMethodCard(
+        icon = Icons.Default.CloudDownload,
+        title = "دانلود از هاگینگ‌فیس (مخزن + توکن)",
+        subtitle = "دریافت مستقیم فایل‌های مجاز مدل از huggingface.co با لینک مخزن و توکن شخصی",
+        onClick = onDownloadFromHuggingFace,
+        testTag = "import_from_hf_option",
+      )
+
+      ImportMethodCard(
         icon = Icons.Default.FolderOpen,
-        title = "انتخاب پوشهٔ مدل",
+        title = "انتخاب پوشهٔ مدل از حافظه (SAF)",
         subtitle = "انتخاب پوشهٔ استخراج‌شدهٔ مدل (شامل ریشه یا زیرپوشهٔ model / phonon)",
         onClick = onPickFolder,
         testTag = "import_from_folder_option",

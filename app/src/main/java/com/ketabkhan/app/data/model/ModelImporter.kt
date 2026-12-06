@@ -404,12 +404,15 @@ class ModelImporter(
     }
   }
 
-  private fun finalizeValidatedPackage(
+  fun finalizeValidatedPackage(
     modelId: String,
     displayName: String,
     stagingDir: File,
     targetModelDir: File,
     importSource: ModelImportSource,
+    sourceRepoId: String? = null,
+    sourceRevision: String? = null,
+    preferExplicitDisplayName: Boolean = false,
   ): ModelImportResult {
     val validation = validator.validateDirectory(stagingDir)
     if (validation is ModelPackageValidator.ValidationResult.Invalid) {
@@ -437,7 +440,12 @@ class ModelImporter(
       )
     }
 
-    val resolvedDisplayName = if (valid.packageRoot != stagingDir && valid.packageRoot.name.isNotBlank() && !valid.packageRoot.name.equals("phonon", ignoreCase = true)) {
+    val resolvedDisplayName = if (
+      !preferExplicitDisplayName &&
+      valid.packageRoot != stagingDir &&
+      valid.packageRoot.name.isNotBlank() &&
+      !valid.packageRoot.name.equals("phonon", ignoreCase = true)
+    ) {
       valid.packageRoot.name
     } else {
       displayName
@@ -457,6 +465,8 @@ class ModelImporter(
       validationStatus = ModelValidationStatus.VALID,
       validationMessage = null,
       importSource = importSource,
+      sourceRepoId = sourceRepoId,
+      sourceRevision = sourceRevision,
     )
 
     return ModelImportResult.Success(

@@ -25,7 +25,11 @@ class TtsModelRepository(
   private val context: Context,
   private val importer: ModelImporter = ModelImporter(context),
   private val modelsRootOverride: File? = null,
+  private val availableSpaceProvider: (File) -> Long = { dir -> ModelImporter.defaultAvailableSpaceBytes(dir) },
 ) {
+
+  internal val appContext: Context
+    get() = context.applicationContext
 
   private val mutex = Mutex()
 
@@ -169,6 +173,45 @@ class TtsModelRepository(
     ) {
       is ModelImportResult.Failure -> ModelRepositoryImportOutcome.Failure(result.message)
       is ModelImportResult.Success -> persistImportedModel(result)
+    }
+  }
+
+  fun availableStorageBytes(): Long = availableSpaceProvider(modelsRootDir)
+
+  suspend fun downloadFromHuggingFace(
+    plan: com.ketabkhan.app.data.model.remote.ModelDownloadPlan,
+    token: String?,
+    downloadManager: com.ketabkhan.app.data.model.remote.ModelDownloadManager =
+      com.ketabkhan.app.data.model.remote.ModelDownloadManager(
+        client = com.ketabkhan.app.data.model.remote.HuggingFaceClient(),
+        importer = importer,
+        availableSpaceProvider = availableSpaceProvider,
+      ),
+    onProgress: suspend (com.ketabkhan.app.data.model.remote.ModelDownloadProgress) -> Unit = {},
+  ): ModelRepositoryImportOutcome {
+    if (!_isLicenseAccepted.value) {
+      return ModelRepositoryImportOutcome.Failure(
+        "پیش از دانلود مدل صوتی، تأیید شرایط لایسنس غیرتجاری الزامی است."
+      )
+    }
+
+    return when (
+      val result = downloadManager.downloadAndValidate(
+        plan = plan,
+        token = token,
+        modelsRootDir = modelsRootDir,
+        onProgress = onProgress,
+      )
+    ) {
+      is com.ketabkhan.app.data.model.remote.ModelDownloadResult.Failure ->
+        ModelRepositoryImportOutcome.Failure(result.message)
+      is com.ketabkhan.app.data.model.remote.ModelDownloadResult.Success ->
+        persistImportedModel(
+          ModelImportResult.Success(
+            manifest = result.manifest,
+            modelDir = result.modelDir,
+          )
+        )
     }
   }
 

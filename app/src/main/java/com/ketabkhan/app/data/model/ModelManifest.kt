@@ -11,6 +11,7 @@ enum class ModelValidationStatus(val persianLabel: String) {
 enum class ModelImportSource(val persianLabel: String) {
   FOLDER("پوشهٔ دستگاه"),
   ZIP("فایل فشرده (ZIP)"),
+  HUGGING_FACE("هاگینگ‌فیس"),
 }
 
 data class ModelVoiceAsset(
@@ -35,6 +36,8 @@ data class ModelManifest(
   val validationMessage: String? = null,
   val importSource: ModelImportSource = ModelImportSource.FOLDER,
   val licenseAcceptedAtMillis: Long? = null,
+  val sourceRepoId: String? = null,
+  val sourceRevision: String? = null,
 )
 
 data class ModelsIndexSnapshot(
@@ -77,6 +80,8 @@ object ModelManifestJson {
       put("validationMessage", manifest.validationMessage ?: JSONObject.NULL)
       put("importSource", manifest.importSource.name)
       put("licenseAcceptedAtMillis", manifest.licenseAcceptedAtMillis ?: JSONObject.NULL)
+      put("sourceRepoId", manifest.sourceRepoId ?: JSONObject.NULL)
+      put("sourceRevision", manifest.sourceRevision ?: JSONObject.NULL)
     }
   }
 
@@ -113,6 +118,10 @@ object ModelManifestJson {
     } else {
       null
     }
+    val sourceRepoId = obj.optString("sourceRepoId")
+      .takeIf { it.isNotBlank() && it != "null" }
+    val sourceRevision = obj.optString("sourceRevision")
+      .takeIf { it.isNotBlank() && it != "null" }
 
     return ModelManifest(
       id = obj.getString("id"),
@@ -129,6 +138,8 @@ object ModelManifestJson {
       validationMessage = valMsg,
       importSource = source,
       licenseAcceptedAtMillis = acceptedAt,
+      sourceRepoId = sourceRepoId,
+      sourceRevision = sourceRevision,
     )
   }
 
