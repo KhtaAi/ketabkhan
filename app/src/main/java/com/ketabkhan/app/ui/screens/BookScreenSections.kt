@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
@@ -39,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -53,10 +55,111 @@ import com.ketabkhan.app.domain.text.PersianDigits
 import com.ketabkhan.app.domain.tts.TtsAvailability
 import com.ketabkhan.app.ui.components.ErrorBanner
 import com.ketabkhan.app.ui.components.ExtractionProgressCard
+import com.ketabkhan.app.ui.components.KetabkhanCompactOutlinedActionButton
 import com.ketabkhan.app.ui.components.KetabkhanPrimaryButton
 import com.ketabkhan.app.ui.components.KetabkhanSecondaryButton
+import com.ketabkhan.app.ui.components.KetabkhanSegmentOption
+import com.ketabkhan.app.ui.components.KetabkhanTwoOptionSegmentedRow
 import com.ketabkhan.app.ui.components.OutdatedCacheBanner
 import com.ketabkhan.app.ui.components.WarningBanner
+
+@Composable
+internal fun BookTopControlsBar(
+  viewMode: BookViewMode,
+  displayFormat: BookDisplayFormat,
+  textSource: BookTextSource,
+  onViewModeChange: (BookViewMode) -> Unit,
+  onDisplayFormatChange: (BookDisplayFormat) -> Unit,
+  onTextSourceChange: (BookTextSource) -> Unit,
+  onOpenRangePicker: () -> Unit,
+  modifier: Modifier = Modifier,
+  onLabelLayoutResult: ((tag: String, TextLayoutResult) -> Unit)? = null,
+) {
+  Surface(
+    tonalElevation = 1.dp,
+    color = MaterialTheme.colorScheme.surface,
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("book_top_controls_bar"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      KetabkhanTwoOptionSegmentedRow(
+        first = KetabkhanSegmentOption(
+          label = "کل کتاب",
+          selected = viewMode == BookViewMode.FULL_PAGES,
+          onClick = { onViewModeChange(BookViewMode.FULL_PAGES) },
+          testTag = "full_pages_tab",
+          onTextLayout = { onLabelLayoutResult?.invoke("full_pages_tab", it) },
+        ),
+        second = KetabkhanSegmentOption(
+          label = "بازه انتخابی",
+          selected = viewMode == BookViewMode.SELECTED_RANGE,
+          onClick = { onViewModeChange(BookViewMode.SELECTED_RANGE) },
+          testTag = "selected_range_tab",
+          onTextLayout = { onLabelLayoutResult?.invoke("selected_range_tab", it) },
+        ),
+        modifier = Modifier.testTag("view_mode_segmented_row"),
+      )
+
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("range_picker_action_row"),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        KetabkhanCompactOutlinedActionButton(
+          text = "انتخاب بازه",
+          icon = Icons.Default.DateRange,
+          onClick = onOpenRangePicker,
+          modifier = Modifier.testTag("open_range_picker_button"),
+          onTextLayout = { onLabelLayoutResult?.invoke("open_range_picker_button", it) },
+        )
+      }
+
+      KetabkhanTwoOptionSegmentedRow(
+        first = KetabkhanSegmentOption(
+          label = "ساختاردار",
+          selected = displayFormat == BookDisplayFormat.STRUCTURED,
+          onClick = { onDisplayFormatChange(BookDisplayFormat.STRUCTURED) },
+          testTag = "structured_view_tab",
+          onTextLayout = { onLabelLayoutResult?.invoke("structured_view_tab", it) },
+        ),
+        second = KetabkhanSegmentOption(
+          label = "ساده",
+          selected = displayFormat == BookDisplayFormat.PLAIN,
+          onClick = { onDisplayFormatChange(BookDisplayFormat.PLAIN) },
+          testTag = "plain_view_tab",
+          onTextLayout = { onLabelLayoutResult?.invoke("plain_view_tab", it) },
+        ),
+        modifier = Modifier.testTag("display_format_segmented_row"),
+      )
+
+      KetabkhanTwoOptionSegmentedRow(
+        first = KetabkhanSegmentOption(
+          label = "پاکسازی‌شده",
+          selected = textSource == BookTextSource.CLEANED,
+          onClick = { onTextSourceChange(BookTextSource.CLEANED) },
+          testTag = "cleaned_text_tab",
+          onTextLayout = { onLabelLayoutResult?.invoke("cleaned_text_tab", it) },
+        ),
+        second = KetabkhanSegmentOption(
+          label = "خام",
+          selected = textSource == BookTextSource.RAW,
+          onClick = { onTextSourceChange(BookTextSource.RAW) },
+          testTag = "raw_text_tab",
+          onTextLayout = { onLabelLayoutResult?.invoke("raw_text_tab", it) },
+        ),
+        modifier = Modifier.testTag("text_source_segmented_row"),
+      )
+    }
+  }
+}
 
 @Composable
 internal fun PageTextCard(

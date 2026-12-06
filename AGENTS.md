@@ -997,4 +997,13 @@ Per section 0.5, Phase 8 established the following permanent standards:
 ### 24.3. Compound Dictionary & Spaced Normalisation Expansion
 - `PersianCompoundDictionary` and `PersianZwnjRestorer` MUST support expanded compounds (`راهحل`, `عقبمانده`, `عقبماندگی`, `عقبافتادگی`, `دستکم`, `کمکم`, `یکباره`, `همهجا`, `همهکس`, `آبوهوا`, `دستاندرکاران`) and normalize spaced variations (`"عقب مانده"` → `"عقب‌مانده"`, `"دست کم"` → `"دست‌کم"`, etc.), while preserving `سرانجام` as a single fused word.
 - Dropping diacritics / tashkeel (`معمولاً` → `معمولا`) is an intended and correct normalization; never report as an error.
-- Cache schema version MUST be upgraded to `6`. Outdated `v1`..`v5` caches trigger transparent re-extraction from local PDF without deleting library books.
+- Cache schema version MUST be upgraded to `6`. Outdated `v1`..`v5` caches trigger transparent re-extraction from local PDF without deleting library books.
+
+---
+
+## 25. Top Control Bar Segmented Layout & Narrow-Width Verification Rule
+Per section 0.5, the following UI layout rule is permanently enforced across all
+segmented controls and action bars:
+
+- لیبل سگمنت‌ها همیشه تک‌خطی با Ellipsis و لیبل کوتاه؛ هر ردیف سگمنت تمام‌عرض با وزن مساوی؛ حداقل ارتفاع ۴۸dp؛ دکمه‌های اقدام هرگز داخل ردیف سگمنت چپانده نشوند؛ هر تغییر چیدمان باید تست رندر در عرض کم داشته باشد.
+

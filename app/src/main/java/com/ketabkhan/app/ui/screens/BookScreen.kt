@@ -26,7 +26,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
@@ -40,9 +39,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -301,7 +297,8 @@ internal fun BookLoadedContent(
 ) {
   val listState = rememberLazyListState()
   val quality = state.content.meta.qualityReport
-  val hasQualityWarning = quality.status != PdfQualityStatus.OK && quality.warningMessage != null
+  val qualityWarningMessage = quality.warningMessage?.takeIf { quality.status != PdfQualityStatus.OK }
+  val hasQualityWarning = qualityWarningMessage != null
 
   LaunchedEffect(scrollToPageEvent, state.viewMode) {
     val event = scrollToPageEvent ?: return@LaunchedEffect
@@ -336,104 +333,15 @@ internal fun BookLoadedContent(
       )
     }
 
-    Surface(
-      tonalElevation = 1.dp,
-      color = MaterialTheme.colorScheme.surface,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          SingleChoiceSegmentedButtonRow {
-            SegmentedButton(
-              selected = state.viewMode == BookViewMode.FULL_PAGES,
-              onClick = { onViewModeChange(BookViewMode.FULL_PAGES) },
-              shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-              modifier = Modifier.testTag("full_pages_tab"),
-            ) {
-              Text("کل کتاب")
-            }
-            SegmentedButton(
-              selected = state.viewMode == BookViewMode.SELECTED_RANGE,
-              onClick = { onViewModeChange(BookViewMode.SELECTED_RANGE) },
-              shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-              modifier = Modifier.testTag("selected_range_tab"),
-            ) {
-              Text("بازه انتخابی")
-            }
-          }
-
-          OutlinedButton(
-            onClick = onOpenRangePicker,
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .testTag("open_range_picker_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Default.DateRange,
-              contentDescription = null,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.size(6.dp))
-            Text("انتخاب بازه")
-          }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          SingleChoiceSegmentedButtonRow {
-            SegmentedButton(
-              selected = state.textSource == BookTextSource.CLEANED,
-              onClick = { onTextSourceChange(BookTextSource.CLEANED) },
-              shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-              modifier = Modifier.testTag("cleaned_text_tab"),
-            ) {
-              Text("متن پاکسازی‌شده")
-            }
-            SegmentedButton(
-              selected = state.textSource == BookTextSource.RAW,
-              onClick = { onTextSourceChange(BookTextSource.RAW) },
-              shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-              modifier = Modifier.testTag("raw_text_tab"),
-            ) {
-              Text("متن خام")
-            }
-          }
-
-          if (state.textSource == BookTextSource.CLEANED) {
-            SingleChoiceSegmentedButtonRow {
-              SegmentedButton(
-                selected = state.displayFormat == BookDisplayFormat.STRUCTURED,
-                onClick = { onDisplayFormatChange(BookDisplayFormat.STRUCTURED) },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                modifier = Modifier.testTag("structured_view_tab"),
-              ) {
-                Text("ساختاردار")
-              }
-              SegmentedButton(
-                selected = state.displayFormat == BookDisplayFormat.PLAIN,
-                onClick = { onDisplayFormatChange(BookDisplayFormat.PLAIN) },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                modifier = Modifier.testTag("plain_view_tab"),
-              ) {
-                Text("ساده")
-              }
-            }
-          }
-        }
-      }
-    }
+    BookTopControlsBar(
+      viewMode = state.viewMode,
+      displayFormat = state.displayFormat,
+      textSource = state.textSource,
+      onViewModeChange = onViewModeChange,
+      onDisplayFormatChange = onDisplayFormatChange,
+      onTextSourceChange = onTextSourceChange,
+      onOpenRangePicker = onOpenRangePicker,
+    )
 
     when (state.viewMode) {
       BookViewMode.FULL_PAGES -> {
@@ -454,20 +362,17 @@ internal fun BookLoadedContent(
               )
             }
           }
-          if (hasQualityWarning) {
-            val warningMessage = quality.warningMessage
-            if (warningMessage != null) {
-              item(key = "quality_warning_banner") {
-                val title = if (quality.status == PdfQualityStatus.LIKELY_SCANNED_IMAGE) {
-                  "هشدار PDF تصویری (OCR)"
-                } else {
-                  "هشدار خرابی نگاشت فونت"
-                }
-                WarningBanner(
-                  title = title,
-                  message = warningMessage,
-                )
+          if (qualityWarningMessage != null) {
+            item(key = "quality_warning_banner") {
+              val title = if (quality.status == PdfQualityStatus.LIKELY_SCANNED_IMAGE) {
+                "هشدار PDF تصویری (OCR)"
+              } else {
+                "هشدار خرابی نگاشت فونت"
               }
+              WarningBanner(
+                title = title,
+                message = qualityWarningMessage,
+              )
             }
           }
           items(state.content.pages, key = { it.pageNumber }) { page ->

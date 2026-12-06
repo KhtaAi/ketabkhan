@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +40,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -52,12 +56,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ketabkhan.app.data.pdf.ExtractionProgress
 import com.ketabkhan.app.domain.text.PersianDigits
@@ -638,5 +645,84 @@ fun DeleteBookConfirmSheet(
         }
       }
     }
+  }
+}
+
+data class KetabkhanSegmentOption(
+  val label: String,
+  val selected: Boolean,
+  val onClick: () -> Unit,
+  val testTag: String,
+  val onTextLayout: ((TextLayoutResult) -> Unit)? = null,
+)
+
+@Composable
+fun KetabkhanTwoOptionSegmentedRow(
+  first: KetabkhanSegmentOption,
+  second: KetabkhanSegmentOption,
+  modifier: Modifier = Modifier,
+) {
+  val options = listOf(first, second)
+  SingleChoiceSegmentedButtonRow(
+    modifier = modifier.fillMaxWidth(),
+  ) {
+    options.forEachIndexed { index, option ->
+      SegmentedButton(
+        selected = option.selected,
+        onClick = option.onClick,
+        shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
+        modifier = Modifier
+          .weight(1f)
+          .height(48.dp)
+          .minimumInteractiveComponentSize()
+          .testTag(option.testTag),
+        label = {
+          Text(
+            text = option.label,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = option.onTextLayout ?: {},
+          )
+        },
+      )
+    }
+  }
+}
+
+@Composable
+fun KetabkhanCompactOutlinedActionButton(
+  text: String,
+  icon: ImageVector,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  width: Dp = 152.dp,
+  onTextLayout: ((TextLayoutResult) -> Unit)? = null,
+) {
+  OutlinedButton(
+    onClick = onClick,
+    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+    shape = RoundedCornerShape(14.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    modifier = modifier
+      .width(width)
+      .height(48.dp)
+      .minimumInteractiveComponentSize(),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      modifier = Modifier.size(18.dp),
+    )
+    Spacer(modifier = Modifier.width(6.dp))
+    Text(
+      text = text,
+      style = MaterialTheme.typography.labelLarge,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis,
+      onTextLayout = onTextLayout ?: {},
+    )
   }
 }
