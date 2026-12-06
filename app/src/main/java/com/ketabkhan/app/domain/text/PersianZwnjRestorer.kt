@@ -386,8 +386,24 @@ object PersianZwnjRestorer {
     // Step 4: Decompose glued Persian letter-written numbers (e.g., "بیستونهروزه" -> "بیست‌ونه روزه")
     result = PersianNumberWordSplitter.splitInText(result)
 
-    // Step 5: Exact glued compound dictionary + و-joined compounds ("نقلقول", "روبهرو", "گفتوگو", "رفتوآمد", ...)
+    // Step 5: Exact glued compound dictionary + spaced compound normalisations + و-joined compounds
     result = PersianCompoundDictionary.restoreInText(result)
+    val spacedCompounds = mapOf(
+      "عقب مانده" to "عقب${ZWNJ}مانده",
+      "عقب ماندگی" to "عقب${ZWNJ}ماندگی",
+      "عقب افتادگی" to "عقب${ZWNJ}افتادگی",
+      "دست کم" to "دست${ZWNJ}کم",
+      "کم کم" to "کم${ZWNJ}کم",
+      "یک باره" to "یک${ZWNJ}باره",
+      "همه جا" to "همه${ZWNJ}جا",
+      "همه کس" to "همه${ZWNJ}کس",
+      "آب و هوا" to "آب${ZWNJ}وهوا",
+      "دست اندرکاران" to "دست${ZWNJ}اندرکاران",
+      "راه حل" to "راه${ZWNJ}حل",
+    )
+    for ((spaced, zwnjForm) in spacedCompounds) {
+      result = result.replace(spaced, zwnjForm)
+    }
     result = persianTokenRegex.replace(result) { match ->
       val tok = match.value
       val pair = compoundVavPairs[tok]

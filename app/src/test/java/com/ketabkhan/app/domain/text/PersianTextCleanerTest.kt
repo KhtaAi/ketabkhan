@@ -1,5 +1,6 @@
 package com.ketabkhan.app.domain.text
 
+import com.ketabkhan.app.data.pdf.BlockLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,5 +94,15 @@ class PersianTextCleanerTest {
     // Phase 5 ligature regression (no corruption when glyph inversion signal is false)
     val ligatureProse = "میلانی در آلاشت درباره اصلاح و سلام سخن گفت."
     assertEquals(ligatureProse, PersianTextCleaner.cleanInlineWithMetrics(ligatureProse, hasGlyphInversionSignal = false).text)
+  }
+
+  @Test
+  fun `formats inline reference marks and bidi display isolation correctly`() {
+    val raw = "طبق گزارش رسمی [2]او اعلام کرد [3]تا نتیجه مشخص شود."
+    val cleaned = PersianTextCleaner.cleanInline(raw)
+    assertEquals("طبق گزارش رسمی[2] او اعلام کرد[3] تا نتیجه مشخص شود.", cleaned)
+
+    val isolated = BidiDirectionIsolator.formatForDisplay("[1]", BlockLanguage.PERSIAN)
+    assertTrue(isolated.contains("\u2066[1]\u2069"))
   }
 }

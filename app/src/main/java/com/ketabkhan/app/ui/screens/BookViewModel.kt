@@ -12,7 +12,9 @@ import com.ketabkhan.app.data.reading.ReadingSettingsRepository
 import com.ketabkhan.app.domain.reading.ReadingPlan
 import com.ketabkhan.app.domain.reading.ReadingPlanBuilder
 import com.ketabkhan.app.domain.reading.ReadingSettings
+import com.ketabkhan.app.domain.text.SearchResult
 import com.ketabkhan.app.domain.text.SentenceSplitter
+import com.ketabkhan.app.domain.text.TextSearchEngine
 import com.ketabkhan.app.domain.tts.TtsAvailability
 import com.ketabkhan.app.domain.tts.TtsEngine
 import com.ketabkhan.app.domain.tts.UnavailableTtsEngine
@@ -78,6 +80,60 @@ class BookViewModel(
 
   private val _uiState = MutableStateFlow<BookUiState>(BookUiState.Loading)
   val uiState: StateFlow<BookUiState> = _uiState.asStateFlow()
+
+  private val _searchResults = MutableStateFlow<List<SearchResult>?>(null)
+  val searchResults: StateFlow<List<SearchResult>?> = _searchResults.asStateFlow()
+
+  private val _isSearchActive = MutableStateFlow(false)
+  val isSearchActive: StateFlow<Boolean> = _isSearchActive.asStateFlow()
+
+  private val _scrollToPageEvent = MutableStateFlow<Pair<Int, Long>?>(null)
+  val scrollToPageEvent: StateFlow<Pair<Int, Long>?> = _scrollToPageEvent.asStateFlow()
+
+  private var scrollSeq = 0L
+
+  fun performSearch(query: String) {
+    val current = _uiState.value as? BookUiState.Loaded ?: return
+    _isSearchActive.value = true
+    _searchResults.value = null
+    viewModelScope.launch(Dispatchers.Default) {
+      val results = TextSearchEngine.searchInPages(current.content.pages, query)
+      _searchResults.value = results
+    }
+  }
+
+  fun clearSearch() {
+    _isSearchActive.value = false
+    _searchResults.value = null
+  }
+
+  fun jumpToPage(pageNumber: Int) {
+    val current = _uiState.value as? BookUiState.Loaded ?: return
+    val total = current.content.pages.size.coerceAtLeast(1)
+    val clamped = pageNumber.coerceIn(1, total)
+    scrollSeq += 1L
+    _scrollToPageEvent.value = clamped to scrollSeq
+    viewModelScope.launch {
+      val summary = computeRangeSummary(
+        pages = current.content.pages,
+        startPage = clamped,
+        endPage = clamped,
+        textSource = current.textSource,
+        readingSettings = current.readingSettings,
+      )
+      val latest = _uiState.value as? BookUiState.Loaded ?: return@launch
+      _uiState.value = latest.copy(
+        viewMode = BookViewMode.FULL_PAGES,
+        rangeStart = clamped,
+        rangeEnd = clamped,
+        rangeSummary = summary,
+      )
+    }
+  }
+
+  fun consumeScrollToPage() {
+    _scrollToPageEvent.value = null
+  }
 
   private var inMemorySettings: ReadingSettings = readingSettingsRepository?.settings?.value ?: ReadingSettings()
 

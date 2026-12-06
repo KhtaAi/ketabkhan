@@ -66,6 +66,7 @@ object PersianTextCleaner {
     text = PersianZwnjRestorer.restore(text)
     text = fixSpacingAndPunctuation(text)
     text = fixZwnjBoundaries(text)
+    text = formatInlineReferences(text)
     return LigatureRepairResult(
       text = text.trim(),
       ligatureFixesCount = ligatureRepair.ligatureFixesCount,
@@ -353,6 +354,15 @@ object PersianTextCleaner {
     text = PersianZwnjRestorer.restore(text)
     text = fixSpacingAndPunctuation(text)
     text = fixZwnjBoundaries(text)
+    text = formatInlineReferences(text)
     return text.trim()
+  }
+
+  fun formatInlineReferences(text: String): String {
+    if (text.isBlank()) return text
+    var res = text
+    res = Regex("([\\u0621-\\u06D5\\p{L}])\\s+(\\[[0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+\\))").replace(res, "$1$2")
+    res = Regex("(\\[[0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+\\))([\\u0621-\\u06D5\\p{L}])").replace(res, "$1 $2")
+    return res
   }
 }

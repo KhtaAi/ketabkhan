@@ -483,8 +483,13 @@ object DocumentStructureAnalyzer {
     val cleaned = line.cleanedText
     val src = line.source
 
+    val isSingleDigit = cleaned.length <= 3 && cleaned.all { it.isDigit() || it in '۰'..'۹' || it in '٠'..'٩' }
+    if (isSingleDigit && (src.zone == PageZone.TOP || src.zone == PageZone.BOTTOM)) {
+      return DocumentBlockType.PAGE_NUMBER
+    }
+
     if (referenceMarkOnlyRegex.matches(cleaned) && cleaned.length <= 8) {
-      return DocumentBlockType.REFERENCE_MARK
+      return if (src.zone == PageZone.BOTTOM) DocumentBlockType.FOOTNOTE else DocumentBlockType.REFERENCE_MARK
     }
 
     if (tocCandidate != null) {

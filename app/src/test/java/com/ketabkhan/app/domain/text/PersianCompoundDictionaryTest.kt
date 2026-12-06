@@ -42,4 +42,26 @@ class PersianCompoundDictionaryTest {
     assertEquals("کتابخانه‌ای", PersianCompoundDictionary.restoreExactToken("کتابخانه‌ای"))
     assertEquals("سخنانی بدون هیچگونه نقل", PersianCompoundDictionary.restoreInText("سخنانی بدون هیچگونه نقل"))
   }
+
+  @Test
+  fun `restores phase 8 expanded compounds and spaced variants`() {
+    val phase8Mappings = listOf(
+      "راهحل" to "راه\u200Cحل",
+      "عقبمانده" to "عقب\u200Cمانده",
+      "عقبماندگی" to "عقب\u200Cماندگی",
+      "عقبافتادگی" to "عقب\u200Cافتادگی",
+      "دستکم" to "دست\u200Cکم",
+      "کمکم" to "کم\u200Cکم",
+      "یکباره" to "یک\u200Cباره",
+      "همهجا" to "همه\u200Cجا",
+      "همهکس" to "همه\u200Cکس",
+      "آبوهوا" to "آب\u200Cوهوا",
+      "دستاندرکاران" to "دست\u200Cاندرکاران",
+    )
+    for ((glued, expected) in phase8Mappings) {
+      assertEquals("Failed for phase 8 compound '$glued'", expected, PersianCompoundDictionary.restoreExactToken(glued))
+    }
+
+    assertEquals("عقب\u200Cمانده", PersianZwnjRestorer.restore("عقب مانده"))
+  }
 }

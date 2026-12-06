@@ -9,7 +9,19 @@ object PersianCompoundDictionary {
   private const val ZWNJ = '\u200C'
 
   val compounds: Map<String, String> = mapOf(
-    // Core required compounds
+    // Core required compounds (Phase 8 expansions)
+    "راهحل" to "راه${ZWNJ}حل",
+    "راهحلها" to "راه${ZWNJ}حل${ZWNJ}ها",
+    "عقبمانده" to "عقب${ZWNJ}مانده",
+    "عقبماندگی" to "عقب${ZWNJ}ماندگی",
+    "عقبافتادگی" to "عقب${ZWNJ}افتادگی",
+    "دستکم" to "دست${ZWNJ}کم",
+    "کمکم" to "کم${ZWNJ}کم",
+    "یکباره" to "یک${ZWNJ}باره",
+    "همهجا" to "همه${ZWNJ}جا",
+    "همهکس" to "همه${ZWNJ}کس",
+    "آبوهوا" to "آب${ZWNJ}وهوا",
+    "دستاندرکاران" to "دست${ZWNJ}اندرکاران",
     "نقلقول" to "نقل${ZWNJ}قول",
     "روبهرو" to "روبه${ZWNJ}رو",
     "گفتوگو" to "گفت${ZWNJ}وگو",

@@ -50,10 +50,20 @@ object BidiDirectionIsolator {
    */
   fun formatForDisplay(text: String, language: BlockLanguage): String {
     if (text.isBlank()) return text
-    return when (language) {
+    val formatted = when (language) {
       BlockLanguage.LATIN -> text
       BlockLanguage.PERSIAN,
       BlockLanguage.MIXED -> isolateEmbeddedLtr(text)
+    }
+    return isolateReferenceMarks(formatted)
+  }
+
+  fun isolateReferenceMarks(text: String): String {
+    if (text.isBlank()) return text
+    val refRegex = Regex("(\\[[0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+\\))")
+    return refRegex.replace(text) { match ->
+      val ref = match.value
+      if (ref.contains(LRI)) ref else "$LRI$ref$PDI"
     }
   }
 

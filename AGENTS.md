@@ -978,4 +978,23 @@ Per section 0.5, Phase 7 intra-word ZWNJ and Bidi display hardening established 
 ### 23.3. Block Script Classification, UI-Only Bidi Isolation & Reading Exclusion Rule
 - `DocumentStructureAnalyzer` MUST tag every `DocumentBlock` with `BlockLanguage` (`PERSIAN`, `LATIN`, `MIXED`) by Persian-Arabic vs. Latin letter ratio, persisted in cache schema version `5` (triggering transparent re-extraction for `v1`..`v4` caches without deleting stored books).
 - UI components (`BookBlockComponents`, `BookScreenSections`) MUST render `LATIN` blocks with explicit `LayoutDirection.Ltr` and `TextDirection.Ltr` so trailing English punctuation remains at the right end (`"...from the author."` never `".permission..."`), and apply Unicode Bidi directional isolates (`\u2066` LRI / `\u2069` PDI) ONLY at display time for embedded Latin spans in `PERSIAN`/`MIXED` blocks—NEVER mutating stored logical `block.text`.
-- `ReadingPlanBuilder` MUST skip `BlockLanguage.LATIN` blocks by default with a clear Persian skip reason (without skipping `BlockLanguage.MIXED`), controlled by a persistent `"خواندن متن لاتین"` (`readLatinBlocks`, default `false`) toggle in `ReadingSettings`, `ReadingSettingsRepository`, and `ReadingSettingsSheet`.
+- `ReadingPlanBuilder` MUST skip `BlockLanguage.LATIN` blocks by default with a clear Persian skip reason (without skipping `BlockLanguage.MIXED`), controlled by a persistent `"خواندن متن لاتین"` (`readLatinBlocks`, default `false`) toggle in `ReadingSettings`, `ReadingSettingsRepository`, and `ReadingSettingsSheet`.
+
+---
+
+## 24. Inline Reference Formatting, Bidi Display Isolation, Numbered Headers & Compound Dictionary Expansion (Phase 8)
+Per section 0.5, Phase 8 established the following permanent standards:
+
+### 24.1. Inline Reference Marks & Display Isolation
+- Inline reference marks (`[n]`, `(n)`, raw superscript `n`) in `PersianTextCleaner` MUST bind tightly to the preceding word without space, and have a full space before the following word (`رسمی[2] او`).
+- In UI display (`BidiDirectionIsolator`), reference marks MUST be wrapped in Unicode Bidi directional isolates (`\u2066` LRI / `\u2069` PDI) so square brackets do not flip in RTL contexts (`[1]` instead of `]1[`), without mutating cached logical text.
+- `ReadingPlanBuilder` MUST strip reference marks from spoken TTS text by default (`"[2]"`) while keeping them visible in text views.
+- Standalone single-reference/short-number blocks MUST be categorized by vertical zone: bottom zone → `REFERENCE_MARK` or `FOOTNOTE`, top/bottom single-digit → `PAGE_NUMBER`. `REFERENCE_MARK` label in Persian is `"علامت ارجاع"` and is skipped by default in `ReadingPlanBuilder` (listed in `skippedBlocks` with reason `"علامت ارجاع پیش‌فرض خوانده نمی‌شود"`).
+
+### 24.2. Numbered Header Detection
+- `DocumentStructureAnalyzer` MUST normalize all digits (Persian & Latin) to a uniform marker (`#`) *before* repeating header/footer frequency counting (so `"در جستجوی رضاشاه ۲"` and `"در جستجوی رضاشاه ۳"` match as a repeating `HEADER` rather than `SUBTITLE`).
+
+### 24.3. Compound Dictionary & Spaced Normalisation Expansion
+- `PersianCompoundDictionary` and `PersianZwnjRestorer` MUST support expanded compounds (`راهحل`, `عقبمانده`, `عقبماندگی`, `عقبافتادگی`, `دستکم`, `کمکم`, `یکباره`, `همهجا`, `همهکس`, `آبوهوا`, `دستاندرکاران`) and normalize spaced variations (`"عقب مانده"` → `"عقب‌مانده"`, `"دست کم"` → `"دست‌کم"`, etc.), while preserving `سرانجام` as a single fused word.
+- Dropping diacritics / tashkeel (`معمولاً` → `معمولا`) is an intended and correct normalization; never report as an error.
+- Cache schema version MUST be upgraded to `6`. Outdated `v1`..`v5` caches trigger transparent re-extraction from local PDF without deleting library books.

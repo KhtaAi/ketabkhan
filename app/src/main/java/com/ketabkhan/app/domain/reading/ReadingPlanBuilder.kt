@@ -236,17 +236,20 @@ object ReadingPlanBuilder {
           DocumentBlockType.BODY_PARAGRAPH -> {
             val sentences = SentenceSplitter.split(block.text)
             for ((sIdx, sentence) in sentences.withIndex()) {
-              items.add(
-                ReadingItem(
-                  order = orderCounter++,
-                  role = DocumentBlockType.BODY_PARAGRAPH,
-                  spokenText = sentence,
-                  pageNumber = page.pageNumber,
-                  pauseAfterMillis = BODY_SENTENCE_PAUSE_MS,
-                  sourceBlockId = "${block.id}_s$sIdx",
-                  language = block.language,
+              val spoken = stripReferenceMarksForTts(sentence)
+              if (spoken.isNotBlank()) {
+                items.add(
+                  ReadingItem(
+                    order = orderCounter++,
+                    role = DocumentBlockType.BODY_PARAGRAPH,
+                    spokenText = spoken,
+                    pageNumber = page.pageNumber,
+                    pauseAfterMillis = BODY_SENTENCE_PAUSE_MS,
+                    sourceBlockId = "${block.id}_s$sIdx",
+                    language = block.language,
+                  )
                 )
-              )
+              }
             }
           }
 
@@ -326,17 +329,20 @@ object ReadingPlanBuilder {
             } else {
               val sentences = SentenceSplitter.split(block.text)
               for ((sIdx, sentence) in sentences.withIndex()) {
-                items.add(
-                  ReadingItem(
-                    order = orderCounter++,
-                    role = DocumentBlockType.FOOTNOTE,
-                    spokenText = sentence,
-                    pageNumber = page.pageNumber,
-                    pauseAfterMillis = BODY_SENTENCE_PAUSE_MS + 50L,
-                    sourceBlockId = "${block.id}_fn$sIdx",
-                    language = block.language,
+                val spoken = stripReferenceMarksForTts(sentence)
+                if (spoken.isNotBlank()) {
+                  items.add(
+                    ReadingItem(
+                      order = orderCounter++,
+                      role = DocumentBlockType.FOOTNOTE,
+                      spokenText = spoken,
+                      pageNumber = page.pageNumber,
+                      pauseAfterMillis = BODY_SENTENCE_PAUSE_MS + 50L,
+                      sourceBlockId = "${block.id}_fn$sIdx",
+                      language = block.language,
+                    )
                   )
-                )
+                }
               }
             }
           }
@@ -351,7 +357,7 @@ object ReadingPlanBuilder {
                 )
               )
             } else {
-              val clean = block.text.trim()
+              val clean = stripReferenceMarksForTts(block.text)
               if (clean.isNotEmpty()) {
                 items.add(
                   ReadingItem(
@@ -377,5 +383,10 @@ object ReadingPlanBuilder {
       startPage = startPage,
       endPage = endPage,
     )
+  }
+
+  private fun stripReferenceMarksForTts(text: String): String {
+    if (text.isBlank()) return text
+    return Regex("(\\[[0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+\\))").replace(text, "").replace(Regex("\\s{2,}"), " ").trim()
   }
 }

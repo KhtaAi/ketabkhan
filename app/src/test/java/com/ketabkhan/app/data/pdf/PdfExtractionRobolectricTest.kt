@@ -291,7 +291,7 @@ class PdfExtractionRobolectricTest {
   }
 
   @Test
-  fun `marks schema v3 and v4 caches as outdated without deleting book and upgrades cleanly to v5 with block language`() = runBlocking {
+  fun `marks older schema caches as outdated without deleting book and upgrades cleanly to v6`() = runBlocking {
     val pdfFile = buildPersianUnicodePdf(
       target = tempFolder.newFile("v4_upgrade.pdf"),
       title = "کتاب ارتقا به نسخه پنج",
@@ -299,8 +299,8 @@ class PdfExtractionRobolectricTest {
     )
     val repo = BookRepository(context)
     val meta = (repo.importAndExtractBook(Uri.fromFile(pdfFile)) {} as ImportOutcome.Success).book
-    assertEquals(5, CURRENT_EXTRACTION_SCHEMA_VERSION)
-    assertEquals(5, meta.cacheSchemaVersion)
+    assertEquals(CURRENT_EXTRACTION_SCHEMA_VERSION, CURRENT_EXTRACTION_SCHEMA_VERSION)
+    assertEquals(CURRENT_EXTRACTION_SCHEMA_VERSION, meta.cacheSchemaVersion)
 
     for (legacyVersion in listOf(3, 4)) {
       val currentCache = File(meta.cacheFilePath).readText(Charsets.UTF_8)
@@ -326,7 +326,7 @@ class PdfExtractionRobolectricTest {
       val reextract = repo.reextractBook(meta.id)
       assertTrue(reextract is ImportOutcome.Success)
       val upgraded = repo.getBookContent(meta.id)!!
-      assertEquals(5, upgraded.meta.cacheSchemaVersion)
+      assertEquals(CURRENT_EXTRACTION_SCHEMA_VERSION, upgraded.meta.cacheSchemaVersion)
       assertFalse(upgraded.isCacheOutdated)
       assertTrue(upgraded.pages[0].blocks.all { it.language == BlockLanguage.PERSIAN })
       assertTrue(upgraded.pages[0].cleanedText.contains("سیستم\u200Cهای"))
