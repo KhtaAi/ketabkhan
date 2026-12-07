@@ -27,6 +27,12 @@ class ModelPackageValidator(
     val tensorCount: Int,
   )
 
+  data class ValidationIssue(
+    val category: String,
+    val errorMessage: String,
+    val failingFileName: String? = null,
+  )
+
   sealed interface ValidationResult {
     data class Valid(
       val packageRoot: File,
@@ -46,27 +52,34 @@ class ModelPackageValidator(
     data class Invalid(
       val errorMessage: String,
       val failingFileName: String? = null,
+      val issues: List<ValidationIssue> = emptyList(),
     ) : ValidationResult
   }
 
   fun validateDirectory(rootDir: File): ValidationResult {
     if (!rootDir.exists() || !rootDir.isDirectory) {
+      val msg = "پوشهٔ مدل در مسیر مشخص‌شده یافت نشد یا قابل خواندن نیست."
       return ValidationResult.Invalid(
-        errorMessage = "پوشهٔ مدل در مسیر مشخص‌شده یافت نشد یا قابل خواندن نیست.",
+        errorMessage = msg,
+        issues = listOf(ValidationIssue("root", msg)),
       )
     }
 
     val packageRoot = resolvePackageRoot(rootDir)
     val allEntries = packageRoot.listFiles().orEmpty().filterNot { isIgnoredEntry(it.name) }
     if (allEntries.isEmpty()) {
+      val msg = "پوشهٔ مدل خالی است؛ لطفاً بستهٔ کامل شامل فایل وزن‌های safetensors.، توکنایزر (tokenizer.model / tokenizer.json)، پیکربندی (config.yaml / config.json) و دست‌کم یک فایل صدای مرجع wav. را انتخاب کنید."
       return ValidationResult.Invalid(
-        errorMessage = "پوشهٔ مدل خالی است و هیچ فایلی در آن وجود ندارد.",
+        errorMessage = msg,
+        issues = listOf(ValidationIssue("empty", msg)),
       )
     }
 
     val phononDir = findPhononDirectory(packageRoot)
     val phononRel = phononDir?.let { relativeUnixPath(packageRoot, it) }?.takeIf { it.isNotEmpty() }
       ?: if (packageRoot.name.equals("phonon", ignoreCase = true)) "phonon" else null
+
+    val issues = mutableListOf<ValidationIssue>()
 
     // 1. Validate weights (.safetensors in root, model/, phonon/, or phonon/model/)
     val weightsSearchDirs = buildList {
@@ -86,30 +99,38 @@ class ModelPackageValidator(
       .distinctBy { it.canonicalPath }
       .sortedWith(compareByDescending<File> { it.length() }.thenBy { it.name })
 
+    var resolvedWeightsFile: File? = null
+    var resolvedSafetensorsInfo: SafetensorsInspection? = null
     if (safetensorsCandidates.isEmpty()) {
-      return ValidationResult.Invalid(
-        errorMessage = "فایل وزن‌های مدل با پسوند .safetensors در ریشهٔ بسته یا پوشهٔ model یافت نشد.",
+      issues += ValidationIssue(
+        category = "weights",
+        errorMessage = "فایل وزن‌های مدل با پسوند .safetensors در ریشهٔ بسته یا پوشه‌های model / phonon یافت نشد؛ فایل وزن‌های کامل مدل را اضافه کنید.",
         failingFileName = "*.safetensors",
       )
+    } else {
+      val primaryWeights = safetensorsCandidates.first()
+      val weightsCheck = validateSafetensorsFile(primaryWeights)
+      if (weightsCheck.isFailure) {
+        issues += ValidationIssue(
+          category = "weights",
+          errorMessage = weightsCheck.exceptionOrNull()?.message
+            ?: "فایل وزن‌های «${primaryWeights.name}» معتبر نیست؛ نسخهٔ سالم فایل را جایگزین کنید.",
+          failingFileName = primaryWeights.name,
+        )
+      } else {
+        resolvedWeightsFile = primaryWeights
+        resolvedSafetensorsInfo = weightsCheck.getOrNull()
+      }
     }
 
-    val primaryWeights = safetensorsCandidates.first()
-    val weightsCheck = validateSafetensorsFile(primaryWeights)
-    if (weightsCheck.isFailure) {
-      return ValidationResult.Invalid(
-        errorMessage = weightsCheck.exceptionOrNull()?.message
-          ?: "فایل وزن‌های «${primaryWeights.name}» معتبر نیست.",
-        failingFileName = primaryWeights.name,
-      )
-    }
-    val safetensorsInfo = weightsCheck.getOrThrow()
-
-    // 2. Validate tokenizer (tokenizer.model or tokenizer.json)
+    // 2. Validate tokenizer (tokenizer.model or tokenizer.json in root, model/, tokenizer/, phonon/, phonon/model/, phonon/tokenizer/)
     val tokenizerSearchDirs = buildList {
       add(packageRoot)
+      findDirectSubdir(packageRoot, "model")?.let { add(it) }
       findDirectSubdir(packageRoot, "tokenizer")?.let { add(it) }
       if (phononDir != null && phononDir != packageRoot) {
         add(phononDir)
+        findDirectSubdir(phononDir, "model")?.let { add(it) }
         findDirectSubdir(phononDir, "tokenizer")?.let { add(it) }
       }
     }.distinct()
@@ -118,26 +139,35 @@ class ModelPackageValidator(
       dirs = tokenizerSearchDirs,
       allowedNames = listOf("tokenizer.model", "tokenizer.json"),
     )
+    var validTokenizerFile: File? = null
     if (tokenizerFile == null) {
-      return ValidationResult.Invalid(
-        errorMessage = "فایل توکنایزر (tokenizer.model یا tokenizer.json) در بستهٔ مدل یافت نشد.",
+      issues += ValidationIssue(
+        category = "tokenizer",
+        errorMessage = "فایل توکنایزر (tokenizer.model یا tokenizer.json) در ریشهٔ بسته یا زیرپوشه‌های model / phonon یافت نشد؛ آن را همراه بسته دانلود یا اضافه کنید.",
         failingFileName = "tokenizer.model / tokenizer.json",
       )
-    }
-    if (tokenizerFile.length() <= 0L) {
-      return ValidationResult.Invalid(
-        errorMessage = "فایل توکنایزر «${tokenizerFile.name}» خالی است.",
+    } else if (tokenizerFile.length() <= 0L) {
+      issues += ValidationIssue(
+        category = "tokenizer",
+        errorMessage = "فایل توکنایزر «${tokenizerFile.name}» خالی است؛ فایل کامل را جایگزین کنید.",
         failingFileName = tokenizerFile.name,
       )
-    }
-    if (tokenizerFile.name.equals("tokenizer.json", ignoreCase = true)) {
+    } else if (tokenizerFile.name.equals("tokenizer.json", ignoreCase = true)) {
       val jsonError = validateJsonFile(tokenizerFile, "توکنایزر")
       if (jsonError != null) {
-        return ValidationResult.Invalid(errorMessage = jsonError, failingFileName = tokenizerFile.name)
+        issues += ValidationIssue(
+          category = "tokenizer",
+          errorMessage = jsonError,
+          failingFileName = tokenizerFile.name,
+        )
+      } else {
+        validTokenizerFile = tokenizerFile
       }
+    } else {
+      validTokenizerFile = tokenizerFile
     }
 
-    // 3. Validate config (config.yaml or config.json)
+    // 3. Validate config (config.yaml or config.json in root, model/, phonon/, or phonon/model/)
     val configSearchDirs = buildList {
       add(packageRoot)
       findDirectSubdir(packageRoot, "model")?.let { add(it) }
@@ -151,59 +181,101 @@ class ModelPackageValidator(
       dirs = configSearchDirs,
       allowedNames = listOf("config.yaml", "config.json"),
     )
+    var validConfigFile: File? = null
     if (configFile == null) {
-      return ValidationResult.Invalid(
-        errorMessage = "فایل پیکربندی (config.yaml یا config.json) در بستهٔ مدل یافت نشد.",
+      issues += ValidationIssue(
+        category = "config",
+        errorMessage = "فایل پیکربندی (config.yaml یا config.json) در ریشهٔ بسته یا زیرپوشه‌های model / phonon یافت نشد؛ آن را همراه بسته دانلود یا اضافه کنید.",
         failingFileName = "config.yaml / config.json",
       )
-    }
-    if (configFile.length() <= 0L) {
-      return ValidationResult.Invalid(
-        errorMessage = "فایل پیکربندی «${configFile.name}» خالی است.",
+    } else if (configFile.length() <= 0L) {
+      issues += ValidationIssue(
+        category = "config",
+        errorMessage = "فایل پیکربندی «${configFile.name}» خالی است؛ فایل کامل را جایگزین کنید.",
         failingFileName = configFile.name,
       )
-    }
-    if (configFile.name.equals("config.json", ignoreCase = true)) {
+    } else if (configFile.name.equals("config.json", ignoreCase = true)) {
       val jsonError = validateJsonFile(configFile, "پیکربندی")
       if (jsonError != null) {
-        return ValidationResult.Invalid(errorMessage = jsonError, failingFileName = configFile.name)
+        issues += ValidationIssue(
+          category = "config",
+          errorMessage = jsonError,
+          failingFileName = configFile.name,
+        )
+      } else {
+        validConfigFile = configFile
       }
     } else if (configFile.readText(Charsets.UTF_8).isBlank()) {
-      return ValidationResult.Invalid(
-        errorMessage = "فایل پیکربندی «${configFile.name}» فاقد محتوای متنی معتبر است.",
+      issues += ValidationIssue(
+        category = "config",
+        errorMessage = "فایل پیکربندی «${configFile.name}» فاقد محتوای متنی معتبر است؛ فایل کامل را جایگزین کنید.",
         failingFileName = configFile.name,
       )
+    } else {
+      validConfigFile = configFile
     }
 
     // 4. Validate reference voice WAV file(s) with RIFF header
     val wavFiles = collectWavFiles(packageRoot)
+    val validatedVoices = mutableListOf<ValidatedVoiceFile>()
     if (wavFiles.isEmpty()) {
-      return ValidationResult.Invalid(
-        errorMessage = "هیچ فایل صدای مرجع با پسوند .wav در بستهٔ مدل یافت نشد.",
+      issues += ValidationIssue(
+        category = "voice",
+        errorMessage = "هیچ فایل صدای مرجع با پسوند .wav در بستهٔ مدل یافت نشد؛ دست‌کم یک فایل صدای مرجع WAV (با سرآیند RIFF) اضافه کنید.",
         failingFileName = "*.wav",
       )
+    } else {
+      for (wavFile in wavFiles) {
+        val wavError = validateWavFile(wavFile)
+        if (wavError != null) {
+          issues += ValidationIssue(
+            category = "voice",
+            errorMessage = wavError,
+            failingFileName = wavFile.name,
+          )
+        } else {
+          val relPath = relativeUnixPath(packageRoot, wavFile)
+          val voiceName = wavFile.nameWithoutExtension
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .trim()
+            .ifEmpty { wavFile.name }
+          validatedVoices += ValidatedVoiceFile(
+            file = wavFile,
+            relativePath = relPath,
+            displayName = voiceName,
+            sizeBytes = wavFile.length(),
+          )
+        }
+      }
     }
 
-    val validatedVoices = mutableListOf<ValidatedVoiceFile>()
-    for (wavFile in wavFiles) {
-      val wavError = validateWavFile(wavFile)
-      if (wavError != null) {
-        return ValidationResult.Invalid(
-          errorMessage = wavError,
-          failingFileName = wavFile.name,
-        )
+    if (issues.isNotEmpty() ||
+      resolvedWeightsFile == null ||
+      resolvedSafetensorsInfo == null ||
+      validTokenizerFile == null ||
+      validConfigFile == null
+    ) {
+      val combinedMessage = if (issues.size == 1) {
+        issues.first().errorMessage
+      } else {
+        buildString {
+          appendLine("بستهٔ مدل صوتی دارای ${PersianDigits.formatInt(issues.size)} نقص است:")
+          issues.forEachIndexed { idx, issue ->
+            append("${PersianDigits.formatInt(idx + 1)}) ${issue.errorMessage}")
+            if (idx < issues.lastIndex) appendLine()
+          }
+        }
       }
-      val relPath = relativeUnixPath(packageRoot, wavFile)
-      val voiceName = wavFile.nameWithoutExtension
-        .replace('_', ' ')
-        .replace('-', ' ')
-        .trim()
-        .ifEmpty { wavFile.name }
-      validatedVoices += ValidatedVoiceFile(
-        file = wavFile,
-        relativePath = relPath,
-        displayName = voiceName,
-        sizeBytes = wavFile.length(),
+      val failingFilesSummary = if (issues.size == 1) {
+        issues.first().failingFileName
+      } else {
+        issues.mapNotNull { it.failingFileName }.distinct().takeIf { it.isNotEmpty() }?.joinToString("، ")
+      }
+      return ValidationResult.Invalid(
+        errorMessage = combinedMessage,
+        failingFileName = failingFilesSummary,
+        issues = issues,
       )
     }
 
@@ -211,17 +283,17 @@ class ModelPackageValidator(
 
     return ValidationResult.Valid(
       packageRoot = packageRoot,
-      weightsFile = primaryWeights,
-      weightsRelativePath = relativeUnixPath(packageRoot, primaryWeights),
-      tokenizerFile = tokenizerFile,
-      tokenizerRelativePath = relativeUnixPath(packageRoot, tokenizerFile),
-      configFile = configFile,
-      configRelativePath = relativeUnixPath(packageRoot, configFile),
+      weightsFile = resolvedWeightsFile,
+      weightsRelativePath = relativeUnixPath(packageRoot, resolvedWeightsFile),
+      tokenizerFile = validTokenizerFile,
+      tokenizerRelativePath = relativeUnixPath(packageRoot, validTokenizerFile),
+      configFile = validConfigFile,
+      configRelativePath = relativeUnixPath(packageRoot, validConfigFile),
       voiceFiles = validatedVoices,
       phononDir = phononDir,
       phononRelativePath = phononRel,
       totalSizeBytes = totalSize,
-      safetensorsHeaderSize = safetensorsInfo.headerSizeBytes,
+      safetensorsHeaderSize = resolvedSafetensorsInfo.headerSizeBytes,
     )
   }
 

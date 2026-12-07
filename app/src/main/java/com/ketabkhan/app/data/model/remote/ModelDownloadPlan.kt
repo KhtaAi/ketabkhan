@@ -2,6 +2,8 @@ package com.ketabkhan.app.data.model.remote
 
 enum class DownloadFileCategory(val persianLabel: String) {
   PHONON("پوشهٔ phonon (مدل و پیکربندی)"),
+  ROOT_METADATA("فرادادهٔ ریشه (توکنایزر و پیکربندی)"),
+  ROOT_WEIGHTS("وزن مدل در ریشهٔ مخزن"),
   PROMPTS_AUDIO("صداهای مرجع (prompts)"),
   SAMPLES("نمونه‌های آزمایشی (samples)"),
   SCRIPTS_AND_DOCS("فایل‌های پایتون و مستندات"),
@@ -10,6 +12,7 @@ enum class DownloadFileCategory(val persianLabel: String) {
 
 data class ModelDownloadSelection(
   val includePhonon: Boolean = true,
+  val includeRootMetadata: Boolean = true,
   val includePromptsAudio: Boolean = true,
   val includeSamples: Boolean = false,
   val includeScriptsAndDocs: Boolean = false,
@@ -30,18 +33,41 @@ data class ModelDownloadPlan(
   val selectedFiles: List<PlannedDownloadFile>,
   val excludedFiles: List<PlannedDownloadFile>,
   val selection: ModelDownloadSelection,
+  val fallbackRootWeightsApplied: Boolean = false,
 ) {
   val totalSelectedBytes: Long
     get() = selectedFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
 
   val totalExcludedBytes: Long
     get() = excludedFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+
+  val hasWeightsFile: Boolean
+    get() = selectedFiles.any { it.remotePath.endsWith(".safetensors", ignoreCase = true) }
+
+  val hasTokenizerFile: Boolean
+    get() = selectedFiles.any { file ->
+      val name = file.remotePath.substringAfterLast('/').lowercase()
+      name == "tokenizer.model" || name == "tokenizer.json"
+    }
+
+  val hasConfigFile: Boolean
+    get() = selectedFiles.any { file ->
+      val name = file.remotePath.substringAfterLast('/').lowercase()
+      name == "config.yaml" || name == "config.json"
+    }
+
+  val hasReferenceWavFile: Boolean
+    get() = selectedFiles.any { it.remotePath.endsWith(".wav", ignoreCase = true) }
 }
 
 /**
  * Classifies Hugging Face repository tree files and builds a filtered download plan.
- * Defaults keep only `phonon/` assets and `.wav` files under `prompts/`,
- * while excluding `samples/`, Python files, and README/docs.
+ * Defaults keep:
+ * - All files inside `phonon/` (including `phonon/model/`)
+ * - Root repository tokenizer/config metadata (`tokenizer.model`/`tokenizer.json`, `config.yaml`/`config.json`, etc.)
+ * - Reference `.wav` files inside `prompts/`
+ * - Fallback `.safetensors` weights in root (or `model/`) automatically if `phonon/` has no `.safetensors`
+ * While excluding `samples/`, Python files, README/docs, and VCS metadata.
  */
 object ModelDownloadPlanner {
 
@@ -51,12 +77,26 @@ object ModelDownloadPlanner {
     entries: List<HuggingFaceTreeEntry>,
     selection: ModelDownloadSelection = ModelDownloadSelection(),
   ): ModelDownloadPlan {
+    val classified = entries.mapNotNull { entry ->
+      if (!HuggingFaceClient.isSafeRelativePath(entry.path)) return@mapNotNull null
+      val category = classifyPath(entry.path)
+      entry to category
+    }
+
+    val hasWeightsInPhonon = classified.any { (entry, category) ->
+      category == DownloadFileCategory.PHONON &&
+        entry.path.endsWith(".safetensors", ignoreCase = true)
+    }
+    val hasRootLevelWeights = classified.any { (entry, category) ->
+      category == DownloadFileCategory.ROOT_WEIGHTS &&
+        !entry.path.contains('/')
+    }
+
     val selected = mutableListOf<PlannedDownloadFile>()
     val excluded = mutableListOf<PlannedDownloadFile>()
+    var usedRootWeightsFallback = false
 
-    for (entry in entries) {
-      if (!HuggingFaceClient.isSafeRelativePath(entry.path)) continue
-      val category = classifyPath(entry.path)
+    for ((entry, category) in classified) {
       val planned = PlannedDownloadFile(
         remotePath = entry.path,
         sizeBytes = entry.sizeBytes.coerceAtLeast(0L),
@@ -64,7 +104,17 @@ object ModelDownloadPlanner {
         xetHash = entry.xetHash,
         category = category,
       )
-      if (shouldInclude(category, entry.path, selection)) {
+      val includeFallbackWeight =
+        category == DownloadFileCategory.ROOT_WEIGHTS &&
+          selection.includePhonon &&
+          !hasWeightsInPhonon &&
+          (!hasRootLevelWeights || !entry.path.contains('/'))
+
+      if (includeFallbackWeight) {
+        usedRootWeightsFallback = true
+      }
+
+      if (shouldInclude(category, entry.path, selection, includeFallbackWeight)) {
         selected += planned
       } else {
         excluded += planned
@@ -77,6 +127,7 @@ object ModelDownloadPlanner {
       selectedFiles = selected.sortedBy { it.remotePath },
       excludedFiles = excluded.sortedBy { it.remotePath },
       selection = selection,
+      fallbackRootWeightsApplied = usedRootWeightsFallback,
     )
   }
 
@@ -107,6 +158,15 @@ object ModelDownloadPlanner {
       return DownloadFileCategory.PHONON
     }
 
+    val isAtRootOrModel = folderSegments.isEmpty() || folderSegments == listOf("model")
+    if (isAtRootOrModel && isRootMetadataFile(fileName)) {
+      return DownloadFileCategory.ROOT_METADATA
+    }
+
+    if (isAtRootOrModel && fileName.endsWith(".safetensors")) {
+      return DownloadFileCategory.ROOT_WEIGHTS
+    }
+
     return DownloadFileCategory.OTHER
   }
 
@@ -114,17 +174,36 @@ object ModelDownloadPlanner {
     category: DownloadFileCategory,
     path: String,
     selection: ModelDownloadSelection,
+    includeFallbackWeight: Boolean,
   ): Boolean {
     val fileName = path.substringAfterLast('/')
     if (fileName.equals(".DS_Store", ignoreCase = true)) return false
 
     return when (category) {
       DownloadFileCategory.PHONON -> selection.includePhonon
+      DownloadFileCategory.ROOT_METADATA -> selection.includeRootMetadata
+      DownloadFileCategory.ROOT_WEIGHTS -> includeFallbackWeight || selection.includeOtherFiles
       DownloadFileCategory.PROMPTS_AUDIO -> selection.includePromptsAudio
       DownloadFileCategory.SAMPLES -> selection.includeSamples
       DownloadFileCategory.SCRIPTS_AND_DOCS -> selection.includeScriptsAndDocs
       DownloadFileCategory.OTHER -> selection.includeOtherFiles
     }
+  }
+
+  private fun isRootMetadataFile(fileName: String): Boolean {
+    if (fileName == "tokenizer.model" || fileName == "tokenizer.json") return true
+    if (fileName == "config.yaml" || fileName == "config.json" || fileName == "config.yml") return true
+    if (fileName.contains("tokenizer") &&
+      (fileName.endsWith(".model") || fileName.endsWith(".json"))
+    ) {
+      return true
+    }
+    if (fileName.contains("config") &&
+      (fileName.endsWith(".yaml") || fileName.endsWith(".yml") || fileName.endsWith(".json"))
+    ) {
+      return true
+    }
+    return false
   }
 
   private fun isScriptOrDocFile(fileName: String, folderSegments: List<String>): Boolean {
@@ -137,7 +216,12 @@ object ModelDownloadPlanner {
     if (fileName.startsWith("readme") || fileName.endsWith(".md") || fileName.endsWith(".rst")) {
       return true
     }
-    if (fileName == ".gitattributes" || fileName == ".gitignore" || fileName.startsWith("requirements") || fileName.startsWith("license")) {
+    if (
+      fileName == ".gitattributes" ||
+      fileName == ".gitignore" ||
+      fileName.startsWith("requirements") ||
+      fileName.startsWith("license")
+    ) {
       return true
     }
     return false

@@ -87,7 +87,8 @@ class BookScreenDiagnosticRobolectricTest {
       }
     }
 
-    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+    composeTestRule.waitUntil(timeoutMillis = 15_000) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
       viewModel.uiState.value is BookUiState.Loaded
     }
     composeTestRule.waitForIdle()

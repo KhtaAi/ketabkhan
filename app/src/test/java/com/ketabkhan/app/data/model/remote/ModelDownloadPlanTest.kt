@@ -54,11 +54,14 @@ class ModelDownloadPlanTest {
   }
 
   @Test
-  fun `default selection includes only phonon assets and prompts wav files while excluding samples and python scripts`() {
+  fun `default selection includes root tokenizer and config alongside phonon weights and prompts wav while excluding samples and python`() {
+    // Reproduces real mehdi-hf/cilla-mini structure: tokenizer.model and config.yaml at repo root,
+    // weights inside phonon/model/, voices inside prompts/, plus samples/ & *.py & README.md
     val entries = listOf(
-      HuggingFaceTreeEntry("phonon/tts_b6369a24.safetensors", 120_000_000L, sha256 = "a".repeat(64)),
-      HuggingFaceTreeEntry("phonon/tokenizer.model", 45_000L, sha256 = "b".repeat(64)),
-      HuggingFaceTreeEntry("phonon/config.yaml", 2_000L),
+      HuggingFaceTreeEntry("tokenizer.model", 45_000L, sha256 = "b".repeat(64)),
+      HuggingFaceTreeEntry("config.yaml", 2_000L),
+      HuggingFaceTreeEntry("tokenizer_config.json", 1_500L),
+      HuggingFaceTreeEntry("phonon/model/tts_b6369a24.safetensors", 120_000_000L, sha256 = "a".repeat(64)),
       HuggingFaceTreeEntry("prompts/sara.wav", 500_000L, sha256 = "c".repeat(64)),
       HuggingFaceTreeEntry("prompts/README.txt", 1_000L),
       HuggingFaceTreeEntry("samples/demo1.wav", 800_000L),
@@ -78,14 +81,20 @@ class ModelDownloadPlanTest {
 
     assertEquals(
       listOf(
-        "phonon/config.yaml",
-        "phonon/tokenizer.model",
-        "phonon/tts_b6369a24.safetensors",
+        "config.yaml",
+        "phonon/model/tts_b6369a24.safetensors",
         "prompts/sara.wav",
+        "tokenizer.model",
+        "tokenizer_config.json",
       ),
       plan.selectedFiles.map { it.remotePath },
     )
-    assertEquals(120_547_000L, plan.totalSelectedBytes)
+    assertEquals(120_548_500L, plan.totalSelectedBytes)
+    assertFalse(plan.fallbackRootWeightsApplied)
+    assertTrue(plan.hasWeightsFile)
+    assertTrue(plan.hasTokenizerFile)
+    assertTrue(plan.hasConfigFile)
+    assertTrue(plan.hasReferenceWavFile)
     assertFalse(plan.selectedFiles.any { it.remotePath.startsWith("samples/") })
     assertFalse(plan.selectedFiles.any { it.remotePath.endsWith(".py") })
     assertFalse(plan.selectedFiles.any { it.remotePath == "README.md" })
@@ -93,9 +102,46 @@ class ModelDownloadPlanTest {
   }
 
   @Test
+  fun `root safetensors weight file is automatically added when phonon has no weights`() {
+    val entries = listOf(
+      HuggingFaceTreeEntry("tts_root_model.safetensors", 95_000_000L, sha256 = "d".repeat(64)),
+      HuggingFaceTreeEntry("tokenizer.json", 32_000L),
+      HuggingFaceTreeEntry("config.json", 1_800L),
+      HuggingFaceTreeEntry("phonon/phonemizer.yaml", 4_000L),
+      HuggingFaceTreeEntry("prompts/ali.wav", 320_000L),
+      HuggingFaceTreeEntry("samples/test.wav", 200_000L),
+      HuggingFaceTreeEntry("export.py", 3_000L),
+    )
+
+    val plan = ModelDownloadPlanner.buildPlan(
+      repoId = "mehdi-hf/cilla-mini",
+      revision = "main",
+      entries = entries,
+      selection = ModelDownloadSelection(),
+    )
+
+    assertTrue(plan.fallbackRootWeightsApplied)
+    assertEquals(
+      listOf(
+        "config.json",
+        "phonon/phonemizer.yaml",
+        "prompts/ali.wav",
+        "tokenizer.json",
+        "tts_root_model.safetensors",
+      ),
+      plan.selectedFiles.map { it.remotePath },
+    )
+    assertTrue(plan.hasWeightsFile)
+    assertFalse(plan.selectedFiles.any { it.remotePath.startsWith("samples/") })
+    assertFalse(plan.selectedFiles.any { it.remotePath.endsWith(".py") })
+  }
+
+  @Test
   fun `toggling optional component filters updates selected files and totals`() {
     val entries = listOf(
       HuggingFaceTreeEntry("phonon/weights.safetensors", 1_000L),
+      HuggingFaceTreeEntry("tokenizer.model", 100L),
+      HuggingFaceTreeEntry("config.yaml", 50L),
       HuggingFaceTreeEntry("prompts/voice.wav", 200L),
       HuggingFaceTreeEntry("samples/demo.wav", 300L),
       HuggingFaceTreeEntry("run.py", 50L),
@@ -107,8 +153,8 @@ class ModelDownloadPlanTest {
       entries = entries,
       selection = ModelDownloadSelection(includeSamples = true),
     )
-    assertEquals(3, withSamples.selectedFiles.size)
-    assertEquals(1_500L, withSamples.totalSelectedBytes)
+    assertEquals(5, withSamples.selectedFiles.size)
+    assertEquals(1_650L, withSamples.totalSelectedBytes)
     assertTrue(withSamples.selectedFiles.any { it.remotePath == "samples/demo.wav" })
     assertFalse(withSamples.selectedFiles.any { it.remotePath == "run.py" })
   }

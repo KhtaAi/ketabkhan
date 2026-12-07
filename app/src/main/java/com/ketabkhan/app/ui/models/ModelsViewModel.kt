@@ -17,6 +17,7 @@ import com.ketabkhan.app.data.model.remote.ModelDownloadPlan
 import com.ketabkhan.app.data.model.remote.ModelDownloadPlanner
 import com.ketabkhan.app.data.model.remote.ModelDownloadProgress
 import com.ketabkhan.app.data.model.remote.ModelDownloadSelection
+import com.ketabkhan.app.data.model.remote.SaveTokenResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -257,15 +258,57 @@ class ModelsViewModel(
   fun onHfRememberTokenChanged(remember: Boolean) {
     if (!remember) {
       tokenStore.clearSavedToken()
-    } else if (_uiState.value.hfDownload.tokenInput.isNotBlank()) {
-      tokenStore.saveTokenIfRemembered(_uiState.value.hfDownload.tokenInput, true)
-    }
-    _uiState.value = _uiState.value.copy(
-      hfDownload = _uiState.value.hfDownload.copy(
-        rememberToken = remember,
-        hasSavedToken = remember && tokenStore.loadSavedToken() != null,
+      _uiState.value = _uiState.value.copy(
+        hfDownload = _uiState.value.hfDownload.copy(
+          rememberToken = false,
+          hasSavedToken = false,
+          statusMessage = null,
+        )
       )
-    )
+      return
+    }
+
+    if (!tokenStore.isSecureEncryptionAvailable()) {
+      tokenStore.clearSavedToken()
+      _uiState.value = _uiState.value.copy(
+        hfDownload = _uiState.value.hfDownload.copy(
+          rememberToken = false,
+          hasSavedToken = false,
+          statusMessage = HfTokenStore.INSECURE_STORAGE_REJECTED_MESSAGE,
+          errorMessage = null,
+        )
+      )
+      return
+    }
+
+    val currentToken = _uiState.value.hfDownload.tokenInput
+    val saveOutcome = if (currentToken.isNotBlank()) {
+      tokenStore.saveTokenIfRemembered(currentToken, true)
+    } else {
+      SaveTokenResult.SavedEncrypted
+    }
+
+    when (saveOutcome) {
+      is SaveTokenResult.RejectedInsecureStorage -> {
+        _uiState.value = _uiState.value.copy(
+          hfDownload = _uiState.value.hfDownload.copy(
+            rememberToken = false,
+            hasSavedToken = false,
+            statusMessage = saveOutcome.message,
+            errorMessage = null,
+          )
+        )
+      }
+      SaveTokenResult.SavedEncrypted, SaveTokenResult.Cleared -> {
+        _uiState.value = _uiState.value.copy(
+          hfDownload = _uiState.value.hfDownload.copy(
+            rememberToken = true,
+            hasSavedToken = tokenStore.loadSavedToken() != null,
+            statusMessage = null,
+          )
+        )
+      }
+    }
   }
 
   fun clearSavedHfToken() {
@@ -315,18 +358,27 @@ class ModelsViewModel(
     if (current.isFetchingTree || _uiState.value.isDownloading) return
 
     val activeToken = current.tokenInput
-    if (current.rememberToken && activeToken.isNotBlank()) {
-      tokenStore.saveTokenIfRemembered(activeToken, true)
-    } else if (!current.rememberToken) {
+    var effectiveRemember = current.rememberToken
+    var persistenceNote: String? = null
+    if (effectiveRemember && activeToken.isNotBlank()) {
+      when (val saveRes = tokenStore.saveTokenIfRemembered(activeToken, true)) {
+        is SaveTokenResult.RejectedInsecureStorage -> {
+          effectiveRemember = false
+          persistenceNote = saveRes.message
+        }
+        else -> Unit
+      }
+    } else if (!effectiveRemember) {
       tokenStore.clearSavedToken()
     }
 
     _uiState.value = _uiState.value.copy(
       hfDownload = current.copy(
         isFetchingTree = true,
-        hasSavedToken = current.rememberToken && tokenStore.loadSavedToken() != null,
+        rememberToken = effectiveRemember,
+        hasSavedToken = effectiveRemember && tokenStore.loadSavedToken() != null,
         errorMessage = null,
-        statusMessage = null,
+        statusMessage = persistenceNote,
         downloadPlan = null,
       )
     )
@@ -416,8 +468,14 @@ class ModelsViewModel(
     }
 
     val token = current.tokenInput
+    var statusNotice: String? = null
     if (current.rememberToken && token.isNotBlank()) {
-      tokenStore.saveTokenIfRemembered(token, true)
+      when (val saveRes = tokenStore.saveTokenIfRemembered(token, true)) {
+        is SaveTokenResult.RejectedInsecureStorage -> {
+          statusNotice = saveRes.message
+        }
+        else -> Unit
+      }
     } else {
       tokenStore.clearSavedToken()
     }
@@ -425,6 +483,10 @@ class ModelsViewModel(
     _uiState.value = _uiState.value.copy(
       showDownloadSheet = false,
       isDownloading = true,
+      hfDownload = current.copy(
+        rememberToken = current.rememberToken && statusNotice == null,
+        hasSavedToken = statusNotice == null && tokenStore.loadSavedToken() != null,
+      ),
       downloadProgress = ModelDownloadProgress(
         phaseLabel = "در حال آماده‌سازی دانلود از هاگینگ‌فیس...",
         currentFilePath = plan.selectedFiles.first().remotePath,
@@ -436,7 +498,7 @@ class ModelsViewModel(
         totalExpectedBytes = plan.totalSelectedBytes,
       ),
       errorMessage = null,
-      statusMessage = null,
+      statusMessage = statusNotice,
     )
 
     activeDownloadJob = viewModelScope.launch {

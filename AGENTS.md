@@ -765,13 +765,13 @@ ANY repository with zero edits:
 - Repository: KhtaAi/ketabkhan
 - Visibility: Public
 - applicationId (frozen): com.ketabkhan.app
-- Signing identity: GitHub Secrets KEYSTORE_* (created 2026-11-18)
+- Signing identity: GitHub Secrets KEYSTORE_* (created 2026-11-18); certificate SHA-256 fingerprint: 63:17:D6:79:A7:88:2E:A8:D2:5C:78:EA:CD:18:9A:15:96:ED:81:21:CC:0C:89:25:18:2A:B9:B3:75:13:D1:8B
 - versionCode formula: BASE_VERSION_CODE=100000 + commit count
 - Release channel: stable per push (prerelease: false)
 - Gradle execution: system gradle fallback (pinned 9.3.1)
 - Wrapper policy: forbidden due to web-IDE binary corruption (properties only, no jar)
 - Font pipeline: Vazirmatn via base64 TEXT + build-time decode
-- Last verified OTA update test: PENDING_MAINTAINER_CONFIRMATION (<unknown prior version> -> <current release version>, 2026-12-06; git history not present in AI Studio container)
+- Last verified OTA update test: 0.1.9 -> 0.1.10, 2026-12-07, device: Samsung Galaxy S10, Android 12, arm64-v8a
 - Key rotation history: (empty — no leak, identity frozen)
 ```
 
@@ -1096,4 +1096,47 @@ the following mandatory security, reliability, and hygiene rules:
    with `HUGGING_FACE` source, `sourceRepoId`, `sourceRevision`, and `importedAtMillis`.
    Offline unit/Robolectric tests MUST use a local loopback `HttpServer` and never
    hit the live internet.
+
+---
+
+## 28. Package Completeness, Multi-Issue Validation, Token Hardening & Build Health (Phase 11)
+Per section 0.5, Phase 11 diagnostics and download-completeness fixes established the
+following permanent rules:
+
+1. **Download Plan Package Completeness (Root Metadata & Weight Fallback):** The
+   default Hugging Face download filter MUST include root repository tokenizer and
+   configuration files (`tokenizer.model`, `tokenizer.json`, `config.yaml`,
+   `config.json`, and matching tokenizer/config metadata in repository root or
+   `model/`) alongside `phonon/` assets and `prompts/*.wav` voices, while continuing
+   to exclude `samples/`, Python scripts, README/docs, and VCS metadata. If `phonon/`
+   contains no `.safetensors` weights file, root/model `.safetensors` weights MUST
+   be promoted automatically into the download plan.
+2. **Comprehensive All-Defects Validation & Real Resolved Path Recording:**
+   `ModelPackageValidator` MUST evaluate all required categories (weights, tokenizer,
+   config, and every `.wav` reference voice) in a single pass and report every
+   missing or malformed file together in Persian with actionable remediation—never
+   stopping at the first missing component. Valid packages MUST resolve tokenizer and
+   config across root, `model/`, `tokenizer/`, `phonon/`, and `phonon/model/`, and
+   record exact discovered relative paths in `ModelManifest`.
+3. **Strict Prohibition on Plaintext Token Fallback (`HfTokenStore`):** Persistent
+   saving of a Hugging Face personal access token is permitted **strictly** when
+   authenticated encryption via Android Keystore (`AES/GCM/NoPadding`) is
+   available. Plaintext, unencrypted Base64, or `MODE_PRIVATE` fallback storage is
+   strictly forbidden: if Android Keystore encryption is unavailable, persistence
+   MUST be refused with a clear Persian notice keeping the token solely in active
+   session memory, and any legacy non-Keystore entry MUST be wiped immediately.
+4. **Sanitized Diagnostics Screen & Clipboard Safety:** The «درباره و تشخیص» screen
+   MUST report real runtime metadata (version name/code, `applicationId`, device
+   manufacturer/model, Android version & API level, supported ABIs highlighting the
+   primary ABI, first install vs last update timestamps with fresh/OTA badge, all
+   three Vazirmatn font weights, model count/active name, and extraction cache
+   schema version) formatted with Persian digits, and MUST strip or omit any
+   sensitive secrets (tokens, private filesystem paths) from both UI and clipboard
+   output.
+5. **Post-Restore/Resolve Build-File Integrity Verification (`buildSrc`):** After any
+   snapshot restore, conflict resolution, or merge, critical build helpers—especially
+   `buildSrc/src/main/java/com/ketabkhan/build/VazirmatnFontValidator.java`—MUST be
+   verified present, non-empty, and passing compilation/tests before release, with
+   file path and line count confirmed in the final report.
+
 

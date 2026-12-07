@@ -317,10 +317,16 @@ fun ModelDownloadSheet(
             color = MaterialTheme.colorScheme.primary,
           )
           FilterCheckboxRow(
-            label = "پوشهٔ phonon (مدل، پیکربندی و توکنایزر)",
+            label = "پوشهٔ phonon (مدل و وزن‌ها)",
             checked = state.selection.includePhonon,
             onCheckedChange = { onSelectionChange(state.selection.copy(includePhonon = it)) },
             testTag = "hf_filter_phonon",
+          )
+          FilterCheckboxRow(
+            label = "فرادادهٔ ریشه (tokenizer.model / config.yaml)",
+            checked = state.selection.includeRootMetadata,
+            onCheckedChange = { onSelectionChange(state.selection.copy(includeRootMetadata = it)) },
+            testTag = "hf_filter_root_metadata",
           )
           FilterCheckboxRow(
             label = "فایل‌های صوتی پوشهٔ prompts (صداهای مرجع)",
@@ -514,6 +520,29 @@ private fun DownloadPlanPreviewCard(
             )
           }
         }
+      }
+
+      if (plan.fallbackRootWeightsApplied) {
+        Text(
+          text = "چون پوشهٔ phonon فاقد فایل وزن safetensors. بود، فایل وزن ریشهٔ مخزن به‌صورت خودکار به فهرست دانلود اضافه شد.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
+
+      val missingRequiredLabels = buildList {
+        if (!plan.hasWeightsFile) add("وزن‌های safetensors.")
+        if (!plan.hasTokenizerFile) add("توکنایزر (tokenizer.model / tokenizer.json)")
+        if (!plan.hasConfigFile) add("پیکربندی (config.yaml / config.json)")
+        if (!plan.hasReferenceWavFile) add("فایل صدای مرجع wav.")
+      }
+      if (missingRequiredLabels.isNotEmpty() && plan.selectedFiles.isNotEmpty()) {
+        Text(
+          text = "هشدار: این اقلام در فهرست منتخب فعلی نیستند و ممکن است اعتبارسنجی مدل را رد کند: ${missingRequiredLabels.joinToString("، ")}.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.error,
+          modifier = Modifier.testTag("hf_plan_missing_warning"),
+        )
       }
 
       if (!hasEnoughSpace) {

@@ -265,6 +265,71 @@ class HuggingFaceClientAndDownloadManagerRobolectricTest {
   }
 
   @Test
+  fun `download completes and passes validator when tokenizer and config are at repo root with phonon model weights`() = runBlocking {
+    val weightsBytes = buildSafetensorsBytes(
+      totalSize = 512,
+      headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}""",
+    )
+    val files = mapOf(
+      "tokenizer.model" to byteArrayOf(11, 22, 33, 44),
+      "config.yaml" to "sample_rate: 24000\n".toByteArray(Charsets.UTF_8),
+      "phonon/model/tts_b6369a24.safetensors" to weightsBytes,
+      "prompts/sara.wav" to buildRiffWavBytes(),
+      "samples/ignored.wav" to buildRiffWavBytes(),
+      "infer.py" to "print('skip')\n".toByteArray(),
+      "README.md" to "# Model\n".toByteArray(),
+    )
+    val treeJson = buildTreeJsonFromFiles(files)
+
+    val server = startLocalServer { exchange ->
+      val path = exchange.requestURI.path
+      when {
+        path == "/api/models/mehdi-hf/cilla-mini/tree/main" -> {
+          val payload = treeJson.toByteArray(Charsets.UTF_8)
+          exchange.sendResponseHeaders(200, payload.size.toLong())
+          exchange.responseBody.use { it.write(payload) }
+        }
+        path.startsWith("/mehdi-hf/cilla-mini/resolve/main/") -> {
+          val rel = path.removePrefix("/mehdi-hf/cilla-mini/resolve/main/")
+          val data = files[rel]
+          if (data == null) {
+            exchange.sendResponseHeaders(404, 0)
+            exchange.close()
+          } else {
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            exchange.responseBody.use { it.write(data) }
+          }
+        }
+        else -> {
+          exchange.sendResponseHeaders(404, 0)
+          exchange.close()
+        }
+      }
+    }
+
+    val modelsRoot = tempFolder.newFolder("hf_root_metadata_cilla_mini")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 256L), availableSpaceProvider = { 1_000_000_000L })
+    val repo = TtsModelRepository(context, importer, modelsRoot) { 1_000_000_000L }
+    repo.acceptLicense()
+
+    val entries = client.fetchRepositoryTree("mehdi-hf/cilla-mini", "main", "hf_tok").getOrThrow()
+    val plan = ModelDownloadPlanner.buildPlan("mehdi-hf/cilla-mini", "main", entries)
+    assertTrue(plan.selectedFiles.any { it.remotePath == "tokenizer.model" })
+    assertTrue(plan.selectedFiles.any { it.remotePath == "config.yaml" })
+
+    val manager = ModelDownloadManager(client, importer, { 1_000_000_000L }, { 0L })
+    val outcome = repo.downloadFromHuggingFace(plan, "hf_tok", manager)
+
+    assertTrue("Expected Success but got $outcome", outcome is ModelRepositoryImportOutcome.Success)
+    val manifest = (outcome as ModelRepositoryImportOutcome.Success).manifest
+    assertEquals("phonon/model/tts_b6369a24.safetensors", manifest.weightsRelativePath)
+    assertEquals("tokenizer.model", manifest.tokenizerRelativePath)
+    assertEquals("config.yaml", manifest.configRelativePath)
+    assertEquals("phonon", manifest.phononRelativePath)
+  }
+
+  @Test
   fun `download rejects corrupted SHA-256 file and cleans up all staging files`() = runBlocking {
     val secretToken = "hf_secret_sha_fail"
     val validWeights = buildSafetensorsBytes(320, """{"a":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}""")

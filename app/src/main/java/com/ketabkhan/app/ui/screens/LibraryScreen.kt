@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,6 +69,7 @@ fun LibraryScreen(
   viewModel: LibraryViewModel,
   onOpenBook: (String) -> Unit,
   onOpenModels: () -> Unit = {},
+  onOpenDiagnostics: () -> Unit = {},
 ) {
   val books by viewModel.books.collectAsStateWithLifecycle()
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -113,7 +115,7 @@ fun LibraryScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
-              .padding(end = 8.dp)
+              .padding(end = 4.dp)
               .minimumInteractiveComponentSize()
               .testTag("open_models_button"),
           ) {
@@ -127,6 +129,18 @@ fun LibraryScreen(
               text = "مدل‌های صوتی",
               style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
               maxLines = 1,
+            )
+          }
+          IconButton(
+            onClick = onOpenDiagnostics,
+            modifier = Modifier
+              .padding(end = 4.dp)
+              .minimumInteractiveComponentSize()
+              .testTag("open_diagnostics_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Info,
+              contentDescription = "درباره و تشخیص",
             )
           }
         },

@@ -18,6 +18,8 @@ import com.ketabkhan.app.data.model.TtsModelRepository
 import com.ketabkhan.app.data.pdf.BookRepository
 import com.ketabkhan.app.data.reading.ReadingSettingsRepository
 import com.ketabkhan.app.domain.tts.UnavailableTtsEngine
+import com.ketabkhan.app.ui.diagnostics.DiagnosticsScreen
+import com.ketabkhan.app.ui.diagnostics.DiagnosticsViewModel
 import com.ketabkhan.app.ui.models.ModelsScreen
 import com.ketabkhan.app.ui.models.ModelsViewModel
 import com.ketabkhan.app.ui.screens.BookScreen
@@ -29,6 +31,7 @@ import com.ketabkhan.app.ui.theme.KetabkhanTheme
 private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_BOOK = "book/{bookId}"
 private const val ROUTE_MODELS = "models"
+private const val ROUTE_DIAGNOSTICS = "diagnostics"
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,6 +81,11 @@ fun KetabkhanApp() {
             launchSingleTop = true
           }
         },
+        onOpenDiagnostics = {
+          navController.navigate(ROUTE_DIAGNOSTICS) {
+            launchSingleTop = true
+          }
+        },
       )
     }
 
@@ -87,6 +95,19 @@ fun KetabkhanApp() {
       )
       ModelsScreen(
         viewModel = modelsViewModel,
+        onNavigateBack = { navController.popBackStack() },
+      )
+    }
+
+    composable(ROUTE_DIAGNOSTICS) {
+      val diagnosticsViewModel: DiagnosticsViewModel = viewModel(
+        factory = DiagnosticsViewModel.Factory(
+          appContext = context,
+          modelRepository = modelRepository,
+        ),
+      )
+      DiagnosticsScreen(
+        viewModel = diagnosticsViewModel,
         onNavigateBack = { navController.popBackStack() },
       )
     }

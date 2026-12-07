@@ -146,11 +146,18 @@ class ModelDownloadSheetRobolectricTest {
     composeTestRule.onNodeWithTag("hf_revision_input").assertTextContains("main")
     composeTestRule.onNodeWithTag("hf_remember_token_switch").performScrollTo().assertIsOff()
     composeTestRule.onNodeWithTag("hf_filter_phonon").performScrollTo().assertIsOn()
+    composeTestRule.onNodeWithTag("hf_filter_root_metadata").performScrollTo().assertIsOn()
     composeTestRule.onNodeWithTag("hf_filter_prompts").performScrollTo().assertIsOn()
     composeTestRule.onNodeWithTag("hf_filter_samples").performScrollTo().assertIsOff()
     composeTestRule.onNodeWithTag("hf_filter_scripts_docs").performScrollTo().assertIsOff()
 
-    // Enter token in masked field and verify saved store stays null because remember is OFF
+    // Toggling remember switch on when Keystore is unavailable refuses persistent storage and shows session-only notice
+    composeTestRule.onNodeWithTag("hf_remember_token_switch").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("hf_remember_token_switch").assertIsOff()
+    composeTestRule.onNodeWithTag("hf_sheet_status_banner").performScrollTo().assertIsDisplayed()
+
+    // Enter token in masked field and verify saved store stays null
     composeTestRule.onNodeWithTag("hf_token_input").performScrollTo().performTextInput(secretToken)
     composeTestRule.onNodeWithTag("hf_fetch_files_button").performScrollTo().performClick()
 
