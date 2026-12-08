@@ -1,7 +1,7 @@
 package com.ketabkhan.app.font
 
-import com.ketabkhan.build.VazirmatnFontValidator
-import com.ketabkhan.build.VazirmatnFontValidator.FontValidationException
+import com.ketabkhan.fontvalidation.VazirmatnFontValidator
+import com.ketabkhan.fontvalidation.VazirmatnFontValidator.FontValidationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail

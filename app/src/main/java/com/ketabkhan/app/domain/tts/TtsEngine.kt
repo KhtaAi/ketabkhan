@@ -16,6 +16,8 @@ data class TtsVoice(
 sealed interface TtsAvailability {
   data object Ready : TtsAvailability
 
+  data class Loading(val message: String = "در حال بارگذاری مدل صوتی...") : TtsAvailability
+
   data class Unavailable(
     val reason: String,
     val missingModel: Boolean = false,

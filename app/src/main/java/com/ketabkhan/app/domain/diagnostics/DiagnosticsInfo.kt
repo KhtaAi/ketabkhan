@@ -24,6 +24,22 @@ data class FontWeightDiagnostics(
   val statusLabel: String,
 )
 
+data class NativeEngineDiagnostics(
+  val isLibraryAvailable: Boolean,
+  val libraryStatusText: String,
+  val pinnedTag: String,
+  val pinnedCommitSha: String,
+  val isModelReady: Boolean,
+  val activeModelName: String?,
+  val acceptedLanguageCode: String?,
+  val languageResolutionReason: String?,
+  val configuredThreads: Int,
+  val lastLoadTimeMs: Long? = null,
+  val lastTtfaMs: Double? = null,
+  val lastRtf: Double? = null,
+  val lastSpeedMultiplier: Double? = null,
+)
+
 data class DiagnosticsSnapshot(
   val appName: String,
   val versionName: String,
@@ -42,6 +58,17 @@ data class DiagnosticsSnapshot(
   val importedModelsCount: Int,
   val activeModelName: String?,
   val extractionCacheSchemaVersion: Int,
+  val nativeEngine: NativeEngineDiagnostics = NativeEngineDiagnostics(
+    isLibraryAvailable = false,
+    libraryStatusText = "غایب",
+    pinnedTag = "v0.8.1",
+    pinnedCommitSha = "c59d579471b6fb5d90bff307ed109b55b6e2c294",
+    isModelReady = false,
+    activeModelName = null,
+    acceptedLanguageCode = null,
+    languageResolutionReason = null,
+    configuredThreads = 2,
+  ),
 )
 
 object DiagnosticsCollector {
@@ -73,6 +100,20 @@ object DiagnosticsCollector {
 
     val safeActiveName = activeModel?.displayName?.let { sanitizeSensitiveValue(it) }?.takeIf { it.isNotBlank() }
 
+    val libStatus = com.ketabkhan.app.data.tts.`native`.PhononLibraryLocator.checkStatus()
+    val isModelReady = activeModel != null
+    val nativeDiag = NativeEngineDiagnostics(
+      isLibraryAvailable = libStatus.isAvailable,
+      libraryStatusText = if (libStatus.isAvailable) "حاضر (libptts_ffi.so)" else "غایب (طبیعی در بیلد دیباگ و وب)",
+      pinnedTag = libStatus.pinnedTag,
+      pinnedCommitSha = libStatus.pinnedCommitSha,
+      isModelReady = isModelReady,
+      activeModelName = safeActiveName,
+      acceptedLanguageCode = null,
+      languageResolutionReason = null,
+      configuredThreads = 2,
+    )
+
     return DiagnosticsSnapshot(
       appName = context.getString(R.string.app_name),
       versionName = versionName,
@@ -91,6 +132,7 @@ object DiagnosticsCollector {
       importedModelsCount = models.size,
       activeModelName = safeActiveName,
       extractionCacheSchemaVersion = CURRENT_EXTRACTION_SCHEMA_VERSION,
+      nativeEngine = nativeDiag,
     )
   }
 
@@ -145,6 +187,21 @@ object DiagnosticsCollector {
       }
       appendLine("تعداد مدل‌های صوتی: ${PersianDigits.formatInt(snapshot.importedModelsCount)}")
       appendLine("مدل فعال: $activeModelLabel")
+      appendLine("موتور صوتی نیتیو (Phonon):")
+      appendLine("  - وضعیت کتابخانه: ${snapshot.nativeEngine.libraryStatusText}")
+      appendLine("  - تگ و commit پین‌شده: ${snapshot.nativeEngine.pinnedTag} (${snapshot.nativeEngine.pinnedCommitSha.take(7)})")
+      appendLine("  - آمادگی مدل: ${if (snapshot.nativeEngine.isModelReady) "آماده" else "عدم آمادگی"}")
+      appendLine("  - کد زبان پذیرفته‌شده: ${snapshot.nativeEngine.acceptedLanguageCode ?: "هنوز بارگذاری نشده (پیش‌فرض fa -> none)"}")
+      appendLine("  - رشته‌های پردازشی: ${PersianDigits.formatInt(snapshot.nativeEngine.configuredThreads)} رشته")
+      if (snapshot.nativeEngine.lastLoadTimeMs != null) {
+        appendLine("  - زمان بارگذاری مدل: ${PersianDigits.formatLong(snapshot.nativeEngine.lastLoadTimeMs)} میلی‌ثانیه")
+      }
+      if (snapshot.nativeEngine.lastTtfaMs != null) {
+        appendLine("  - تأخیر نخستین صدا (TTFA): ${PersianDigits.formatFloat(snapshot.nativeEngine.lastTtfaMs.toFloat(), 1)} میلی‌ثانیه")
+      }
+      if (snapshot.nativeEngine.lastSpeedMultiplier != null) {
+        appendLine("  - ضریب سرعت نسبت به زمان واقعی: ${PersianDigits.formatFloat(snapshot.nativeEngine.lastSpeedMultiplier.toFloat(), 2)} برابر")
+      }
       append("نسخهٔ schema کش استخراج: ${PersianDigits.formatInt(snapshot.extractionCacheSchemaVersion)}")
     }
     return sanitizeSensitiveValue(rawReport)

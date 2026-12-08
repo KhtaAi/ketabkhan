@@ -17,6 +17,10 @@ env:
   JAVA_VERSION: "21"
   GRADLE_VERSION: "9.3.1"
   BASE_VERSION_CODE: "100000"
+  BUILD_PHONON_NATIVE: "true"
+  PHONON_UPSTREAM_REPO: "gradium-ai/xn-ptts"
+  PHONON_UPSTREAM_TAG: "v0.8.1"
+  PHONON_UPSTREAM_COMMIT: "c59d579471b6fb5d90bff307ed109b55b6e2c294"
 
 jobs:
   build-and-release:
@@ -102,6 +106,190 @@ jobs:
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
         env:
           BASE_VERSION_CODE: ${{ env.BASE_VERSION_CODE }}
+
+      - name: Set up Rust toolchain
+        if: env.BUILD_PHONON_NATIVE == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Rust and cargo-ndk cache
+        if: env.BUILD_PHONON_NATIVE == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: phonon-rust-${{ runner.os }}-${{ env.PHONON_UPSTREAM_TAG }}-${{ env.PHONON_UPSTREAM_COMMIT }}-v1
+          restore-keys: |
+            phonon-rust-${{ runner.os }}-${{ env.PHONON_UPSTREAM_TAG }}-
+
+      - name: Detect NDK and install cargo-ndk
+        if: env.BUILD_PHONON_NATIVE == 'true'
+        run: |
+          set -euo pipefail
+          INSTALLED_TARGETS=$(rustup target list --installed)
+          echo "Installed Rust targets:"
+          echo "$INSTALLED_TARGETS"
+          for TARGET in aarch64-linux-android x86_64-linux-android; do
+            if ! echo "$INSTALLED_TARGETS" | grep -qx "$TARGET"; then
+              echo "::error::Required Rust target '$TARGET' is missing from installed toolchain."
+              exit 1
+            fi
+          done
+
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            echo "Installing cargo-ndk..."
+            cargo install cargo-ndk --locked
+          fi
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          elif [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+
+          find_preferred_ndk() {
+            local root="$1"
+            local min_major="$2"
+            if [ ! -d "$root/ndk" ]; then
+              return 0
+            fi
+            for dir in $(ls -1d "$root/ndk/"* 2>/dev/null | sort -V -r); do
+              [ -d "$dir" ] || continue
+              local base major
+              base="$(basename "$dir")"
+              major="${base%%.*}"
+              if [ "$major" -ge "$min_major" ] 2>/dev/null; then
+                echo "$dir"
+                return 0
+              fi
+            done
+          }
+
+          NDK_DIR="$(find_preferred_ndk "$SDK_ROOT" 28)"
+          if [ -z "$NDK_DIR" ] && [ -n "$SDKMANAGER" ]; then
+            echo "No preinstalled Android NDK >= r28 found under $SDK_ROOT/ndk; searching sdkmanager for r28+..."
+            LATEST_R28_PKG=$("$SDKMANAGER" --sdk_root="$SDK_ROOT" --list 2>/dev/null | grep -oE 'ndk;(2[89]|[3-9][0-9])\.[0-9]+\.[0-9]+' | sort -V -r | head -n 1 || true)
+            if [ -n "$LATEST_R28_PKG" ]; then
+              echo "Installing $LATEST_R28_PKG for native 16KB page-size support..."
+              yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "$LATEST_R28_PKG" >/dev/null
+              NDK_DIR="$(find_preferred_ndk "$SDK_ROOT" 28)"
+            fi
+          fi
+
+          if [ -z "$NDK_DIR" ] && [ -d "$SDK_ROOT/ndk" ]; then
+            NDK_DIR=$(ls -1d "$SDK_ROOT/ndk/"* 2>/dev/null | sort -V -r | head -n 1 || true)
+          fi
+          if [ -z "$NDK_DIR" ] && [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_NDK_HOME" ]; then
+            NDK_DIR="$ANDROID_NDK_HOME"
+          fi
+          if [ -z "$NDK_DIR" ] && [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "$ANDROID_NDK_ROOT" ]; then
+            NDK_DIR="$ANDROID_NDK_ROOT"
+          fi
+
+          if [ -z "$NDK_DIR" ]; then
+            echo "::error::Android NDK was not found on runner."
+            exit 1
+          fi
+
+          NDK_REVISION=$(grep -E '^Pkg\.Revision' "$NDK_DIR/source.properties" 2>/dev/null | cut -d'=' -f2 | xargs || basename "$NDK_DIR")
+          NDK_MAJOR="${NDK_REVISION%%.*}"
+          echo "Selected Android NDK: $NDK_DIR (revision: $NDK_REVISION)"
+          if [ "${NDK_MAJOR:-0}" -lt 28 ] 2>/dev/null; then
+            echo "::warning::Selected NDK revision $NDK_REVISION is below r28; relying on explicit -Wl,-z,max-page-size=16384 linker flag."
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+
+      - name: Build Phonon native library (libptts_ffi.so)
+        if: env.BUILD_PHONON_NATIVE == 'true'
+        env:
+          GH_API_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "Cloning Phonon upstream from https://github.com/${PHONON_UPSTREAM_REPO}.git tag ${PHONON_UPSTREAM_TAG}..."
+          CLONE_DIR="$RUNNER_TEMP/phonon-upstream"
+          rm -rf "$CLONE_DIR"
+          git clone --depth 1 --branch "$PHONON_UPSTREAM_TAG" "https://github.com/${PHONON_UPSTREAM_REPO}.git" "$CLONE_DIR"
+
+          ACTUAL_COMMIT=$(git -C "$CLONE_DIR" rev-parse HEAD)
+
+          RESOLVED_COMMIT=$(python3 - <<'PY'
+          import json, os, sys, urllib.request
+
+          repo = os.environ["PHONON_UPSTREAM_REPO"]
+          tag = os.environ["PHONON_UPSTREAM_TAG"]
+          token = os.environ.get("GH_API_TOKEN", "").strip()
+
+          def fetch_json(url):
+              headers = {
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "ketabkhan-ci-verifier",
+              }
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          ref_url = f"https://api.github.com/repos/{repo}/git/ref/tags/{tag}"
+          ref_data = fetch_json(ref_url)
+          obj = ref_data["object"]
+          sha = obj["sha"]
+          if obj.get("type") == "tag":
+              tag_obj = fetch_json(obj["url"])
+              sha = tag_obj["object"]["sha"]
+              print(f"Dereferenced annotated tag {tag} ({obj['sha']}) -> commit {sha}", file=sys.stderr)
+          else:
+              print(f"Resolved lightweight tag {tag} -> commit {sha}", file=sys.stderr)
+          print(sha)
+          PY
+          )
+
+          echo "Upstream API resolved commit for ${PHONON_UPSTREAM_TAG}: ${RESOLVED_COMMIT}"
+          echo "Cloned repository HEAD commit: ${ACTUAL_COMMIT}"
+
+          if [ "$ACTUAL_COMMIT" != "$RESOLVED_COMMIT" ]; then
+            echo "::error::Cloned HEAD mismatch for tag ${PHONON_UPSTREAM_TAG}: cloned='$ACTUAL_COMMIT', upstream_api='$RESOLVED_COMMIT'"
+            exit 1
+          fi
+
+          PINNED_COMMIT="${PHONON_UPSTREAM_COMMIT:-}"
+          if [ -z "$PINNED_COMMIT" ]; then
+            echo "PHONON_UPSTREAM_COMMIT is empty; using extracted SHA from upstream tag ${PHONON_UPSTREAM_TAG}: ${RESOLVED_COMMIT}"
+          elif [ "$PINNED_COMMIT" != "$RESOLVED_COMMIT" ]; then
+            echo "::error::عدم تطابق SHA بالادستی / Upstream commit SHA mismatch for ${PHONON_UPSTREAM_REPO}@${PHONON_UPSTREAM_TAG}: pinned='${PINNED_COMMIT}', extracted='${RESOLVED_COMMIT}'"
+            exit 1
+          else
+            echo "Verified PHONON_UPSTREAM_COMMIT matches extracted upstream tag commit: ${RESOLVED_COMMIT}"
+          fi
+
+          cd "$CLONE_DIR"
+          echo "Building libptts_ffi.so for arm64-v8a and x86_64 with dotprod, fp16 and 16KB max-page-size..."
+          ARM64_FEATURES="+dotprod,+fp16"
+          COMMON="-C strip=symbols -C link-arg=-Wl,-z,max-page-size=16384"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$COMMON -C target-cpu=generic -C target-feature=$ARM64_FEATURES"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="$COMMON -C target-cpu=x86-64"
+          unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs"
+          cargo ndk -t arm64-v8a -t x86_64 -o "$GITHUB_WORKSPACE/app/src/main/jniLibs" build --release -p ptts-ffi
+
+          echo "Verifying generated shared libraries:"
+          ls -lh "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libptts_ffi.so"
+          ls -lh "$GITHUB_WORKSPACE/app/src/main/jniLibs/x86_64/libptts_ffi.so"
+
+      - name: Note Phonon native build skipped
+        if: env.BUILD_PHONON_NATIVE != 'true'
+        run: |
+          rm -rf "$GITHUB_WORKSPACE/app/src/main/jniLibs"
+          echo "BUILD_PHONON_NATIVE is '${BUILD_PHONON_NATIVE}': skipping all Rust/NDK/native build steps. Release will package without libptts_ffi.so."
 
       - name: Build release artifacts
         run: |

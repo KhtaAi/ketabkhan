@@ -19,3 +19,13 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve JNA core runtime and Phonon C-ABI structs/callbacks
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.Library { *; }
+-keep class * implements com.sun.jna.Callback { *; }
+-keepclassmembers class * extends com.sun.jna.Structure {
+    public <fields>;
+    public <methods>;
+}
+-keep class com.ketabkhan.app.data.tts.native.JnaPhononNativeBinding$** { *; }

@@ -44,3 +44,8 @@ app/src/main/res/font/*.ttf
 app/src/main/res/font/*.otf
 app/fontsrc/*.ttf
 app/fontsrc/*.otf
+
+# Generated native libraries (built only in CI by cargo-ndk, never committed)
+app/src/main/jniLibs/
+*.so
+

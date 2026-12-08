@@ -17,6 +17,7 @@ import androidx.navigation.navArgument
 import com.ketabkhan.app.data.model.TtsModelRepository
 import com.ketabkhan.app.data.pdf.BookRepository
 import com.ketabkhan.app.data.reading.ReadingSettingsRepository
+import com.ketabkhan.app.data.tts.`native`.TtsEngineProvider
 import com.ketabkhan.app.domain.tts.UnavailableTtsEngine
 import com.ketabkhan.app.ui.diagnostics.DiagnosticsScreen
 import com.ketabkhan.app.ui.diagnostics.DiagnosticsViewModel
@@ -43,6 +44,11 @@ class MainActivity : ComponentActivity() {
       }
     }
   }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    TtsEngineProvider.onTrimMemory(level)
+  }
 }
 
 @Composable
@@ -51,7 +57,7 @@ fun KetabkhanApp() {
   val repository = remember(context) { BookRepository(context) }
   val readingSettingsRepository = remember(context) { ReadingSettingsRepository(context) }
   val modelRepository = remember(context) { TtsModelRepository(context) }
-  val ttsEngine = remember(modelRepository) { UnavailableTtsEngine(modelRepository) }
+  val ttsEngine = remember(modelRepository) { TtsEngineProvider.getOrCreate(context, modelRepository) }
   val navController = rememberNavController()
 
   LaunchedEffect(modelRepository) {

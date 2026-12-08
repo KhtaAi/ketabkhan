@@ -9,14 +9,19 @@ import com.ketabkhan.app.data.pdf.ExtractedPage
 import com.ketabkhan.app.data.pdf.ExtractionProgress
 import com.ketabkhan.app.data.pdf.ImportOutcome
 import com.ketabkhan.app.data.reading.ReadingSettingsRepository
+import com.ketabkhan.app.data.tts.`native`.PhononTtsEngine
+import com.ketabkhan.app.domain.reading.PlaybackState
+import com.ketabkhan.app.domain.reading.ReadingPlaybackController
 import com.ketabkhan.app.domain.reading.ReadingPlan
 import com.ketabkhan.app.domain.reading.ReadingPlanBuilder
 import com.ketabkhan.app.domain.reading.ReadingSettings
+import com.ketabkhan.app.domain.reading.SingleSentenceTestMetrics
 import com.ketabkhan.app.domain.text.SearchResult
 import com.ketabkhan.app.domain.text.SentenceSplitter
 import com.ketabkhan.app.domain.text.TextSearchEngine
 import com.ketabkhan.app.domain.tts.TtsAvailability
 import com.ketabkhan.app.domain.tts.TtsEngine
+import com.ketabkhan.app.domain.tts.TtsVoice
 import com.ketabkhan.app.domain.tts.UnavailableTtsEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,6 +142,20 @@ class BookViewModel(
 
   private var inMemorySettings: ReadingSettings = readingSettingsRepository?.settings?.value ?: ReadingSettings()
 
+  val playbackController = ReadingPlaybackController(
+    ttsEngine = ttsEngine,
+    scope = viewModelScope,
+  )
+  val playbackState: StateFlow<PlaybackState> = playbackController.state
+  val playbackTestMetrics: StateFlow<SingleSentenceTestMetrics?> = playbackController.testMetrics
+  val selectedVoice: StateFlow<TtsVoice?> = ttsEngine.selectedVoice
+
+  val configuredThreads: Int
+    get() = (ttsEngine as? PhononTtsEngine)?.configuredThreads ?: 2
+
+  private val _availableVoices = MutableStateFlow<List<TtsVoice>>(emptyList())
+  val availableVoices: StateFlow<List<TtsVoice>> = _availableVoices.asStateFlow()
+
   init {
     loadBook()
     viewModelScope.launch {
@@ -149,9 +168,43 @@ class BookViewModel(
     }
   }
 
+  fun setThreadCount(threads: Int) {
+    (ttsEngine as? PhononTtsEngine)?.setThreadCount(threads)
+  }
+
+  fun selectVoice(voiceId: String) {
+    viewModelScope.launch {
+      ttsEngine.selectVoice(voiceId)
+    }
+  }
+
+  fun startReadingPlayback() {
+    val loaded = _uiState.value as? BookUiState.Loaded ?: return
+    playbackController.startPlayback(loaded.rangeSummary.readingPlan)
+  }
+
+  fun pauseReadingPlayback() {
+    playbackController.pause()
+  }
+
+  fun resumeReadingPlayback() {
+    playbackController.resume()
+  }
+
+  fun stopReadingPlayback() {
+    playbackController.stopPlayback()
+  }
+
+  fun testSampleSentence(
+    sentence: String = "کتابخوان، برنامهٔ متن‌باز فارسی برای خواندن کتاب‌های متنی و پی‌دی‌اف.",
+  ) {
+    playbackController.testSampleSentence(sentence)
+  }
+
   fun refreshTtsAvailability() {
     viewModelScope.launch {
       val availability = ttsEngine.checkAvailability()
+      _availableVoices.value = ttsEngine.listAvailableVoices()
       val current = _uiState.value as? BookUiState.Loaded ?: return@launch
       if (current.ttsAvailability != availability) {
         _uiState.value = current.copy(ttsAvailability = availability)
@@ -455,6 +508,7 @@ class BookViewModel(
   }
 
   override fun onCleared() {
+    playbackController.release()
     ttsEngine.release()
     super.onCleared()
   }

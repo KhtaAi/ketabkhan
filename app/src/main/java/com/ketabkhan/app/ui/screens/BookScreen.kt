@@ -96,6 +96,7 @@ fun BookScreen(
   var showRangePicker by rememberSaveable { mutableStateOf(false) }
   var showReadingSettings by rememberSaveable { mutableStateOf(false) }
   var showSearchSheet by rememberSaveable { mutableStateOf(false) }
+  var showPlaybackSheet by rememberSaveable { mutableStateOf(false) }
 
   BackHandler(enabled = isSearchActive) {
     viewModel.clearSearch()
@@ -181,6 +182,7 @@ fun BookScreen(
       if (loadedState != null) {
         TtsActionFooter(
           ttsAvailability = loadedState.ttsAvailability,
+          onReadAloudClick = { showPlaybackSheet = true },
           onOpenModels = onOpenModels,
         )
       }
@@ -273,6 +275,13 @@ fun BookScreen(
                 showReadingSettings = false
               },
               onDismiss = { showReadingSettings = false },
+            )
+          }
+
+          if (showPlaybackSheet) {
+            ReadingPlaybackSheet(
+              viewModel = viewModel,
+              onDismiss = { showPlaybackSheet = false },
             )
           }
 

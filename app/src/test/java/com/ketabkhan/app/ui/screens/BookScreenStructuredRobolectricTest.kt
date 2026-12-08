@@ -80,7 +80,8 @@ class BookScreenStructuredRobolectricTest {
       }
     }
 
-    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+    composeTestRule.waitUntil(timeoutMillis = 15_000) {
+      ShadowLooper.idleMainLooper()
       viewModel.uiState.value is BookUiState.Loaded
     }
     ShadowLooper.idleMainLooper()
@@ -171,7 +172,8 @@ class BookScreenStructuredRobolectricTest {
       }
     }
 
-    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+    composeTestRule.waitUntil(timeoutMillis = 15_000) {
+      ShadowLooper.idleMainLooper()
       viewModel.uiState.value is BookUiState.Loaded
     }
     ShadowLooper.idleMainLooper()

@@ -1,4 +1,4 @@
-package com.ketabkhan.build;
+package com.ketabkhan.fontvalidation;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -15,6 +15,8 @@ import java.util.Set;
 /**
  * Pure-Java Base64 & SFNT/TTC binary validator for Vazirmatn font assets.
  * Shared by Gradle buildSrc (decodeVazirmatnFonts) and JVM unit tests.
+ * Note: Kept under com.ketabkhan.fontvalidation (never a folder named "build")
+ * so snapshot/ignore rules for build/ never strip this source file.
  */
 public final class VazirmatnFontValidator {
 

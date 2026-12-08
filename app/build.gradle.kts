@@ -1,4 +1,4 @@
-import com.ketabkhan.build.VazirmatnFontValidator
+import com.ketabkhan.fontvalidation.VazirmatnFontValidator
 import java.io.File
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -320,6 +320,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.pdfbox.android)
+  implementation("net.java.dev.jna:jna:5.17.0@aar")
 
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

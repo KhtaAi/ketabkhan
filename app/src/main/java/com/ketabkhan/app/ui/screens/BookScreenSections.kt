@@ -680,10 +680,16 @@ private fun SkippedBlockCard(
 @Composable
 internal fun TtsActionFooter(
   ttsAvailability: TtsAvailability,
+  onReadAloudClick: () -> Unit = {},
   onOpenModels: (() -> Unit)? = null,
 ) {
+  val isReady = ttsAvailability is TtsAvailability.Ready
+  val disabledReason = when (ttsAvailability) {
+    is TtsAvailability.Ready -> null
+    is TtsAvailability.Loading -> ttsAvailability.message
+    is TtsAvailability.Unavailable -> ttsAvailability.reason
+  }
   val unavailable = ttsAvailability as? TtsAvailability.Unavailable
-  val disabledReason = unavailable?.reason
 
   Surface(
     tonalElevation = 3.dp,
@@ -703,8 +709,8 @@ internal fun TtsActionFooter(
       ) {
         KetabkhanPrimaryButton(
           text = "خواندن صوتی",
-          onClick = {},
-          enabled = false,
+          onClick = onReadAloudClick,
+          enabled = isReady,
           icon = Icons.Default.GraphicEq,
           modifier = Modifier
             .weight(1f)
@@ -729,6 +735,13 @@ internal fun TtsActionFooter(
           modifier = Modifier.testTag("tts_unavailable_reason"),
         )
       }
+
+      Text(
+        text = "خروجی MP3 در مرحلهٔ بعد فعال می‌شود.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("export_mp3_hint"),
+      )
 
       if (unavailable != null && unavailable.missingModel && onOpenModels != null) {
         OutlinedButton(

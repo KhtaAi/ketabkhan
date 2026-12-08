@@ -173,6 +173,10 @@ class DiagnosticsRobolectricTest {
     composeTestRule.onNodeWithTag("diagnostics_list")
       .performScrollToNode(hasTestTag("diagnostics_models_card"))
     composeTestRule.onNodeWithText("cilla-mini").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("diagnostics_list")
+      .performScrollToNode(hasTestTag("diagnostics_native_engine_card"))
+    composeTestRule.onNodeWithTag("diagnostics_native_engine_card").assertIsDisplayed()
+
     composeTestRule.onNodeWithTag("copy_diagnostics_button").performClick()
     composeTestRule.waitForIdle()
 
@@ -183,6 +187,7 @@ class DiagnosticsRobolectricTest {
     val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
     assertTrue(clipText.contains("com.ketabkhan.app"))
     assertTrue(clipText.contains("cilla-mini"))
+    assertTrue(clipText.contains("موتور صوتی نیتیو (Phonon)"))
     assertFalse(clipText.contains("/data/user/0/"))
   }
 }

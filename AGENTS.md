@@ -1133,10 +1133,62 @@ following permanent rules:
    schema version) formatted with Persian digits, and MUST strip or omit any
    sensitive secrets (tokens, private filesystem paths) from both UI and clipboard
    output.
-5. **Post-Restore/Resolve Build-File Integrity Verification (`buildSrc`):** After any
+5. **Post-Restore/Resolve Build-File Integrity Verification (`buildSrc`) & No `build`-Named Source Packages:** After any
    snapshot restore, conflict resolution, or merge, critical build helpers—especially
-   `buildSrc/src/main/java/com/ketabkhan/build/VazirmatnFontValidator.java`—MUST be
+   `buildSrc/src/main/java/com/ketabkhan/fontvalidation/VazirmatnFontValidator.java`—MUST be
    verified present, non-empty, and passing compilation/tests before release, with
-   file path and line count confirmed in the final report.
+   file path and line count confirmed in the final report. Source code packages and
+   directories MUST NEVER be named `build` (e.g., avoid `com/.../build/`), because
+   snapshot/ignore filters matching `build/` silently drop files inside any `/build/`
+   subdirectory across session restores.
+
+---
+
+## 29. Native TTS Runtime Protocol (پروتکل ران‌تایم نیتیو — Phase 12)
+Per section 0.5, Phase 12 integration of the Phonon native runtime established the
+following permanent build, FFI, runtime, and hygiene rules:
+
+1. **Upstream Source Pinning:** The native Phonon C FFI library (`ptts-ffi`) MUST be
+   pinned cleanly in CI to `gradium-ai/xn-ptts`, release tag `v0.8.1`, commit SHA
+   `eaf53672e2cedd2b5f8626dae9c426adc44cdc58`. Any upstream bump MUST update the pinned
+   tag and SHA together in `.github/workflows/android-release.yml` and re-verify the
+   C ABI struct/callback layout in `PhononNativeBinding.kt`.
+2. **CI-Only Native Compilation & Zero Committed Binaries:** Prebuilt `.so` libraries
+   (such as `libptts_ffi.so`), Rust `target/` outputs, downloaded model weights, or
+   synthesized audio clips MUST NEVER be committed to Git. `app/src/main/jniLibs/` and
+   `*.so` remain ignored in `.gitignore` and `app/.gitignore`, while
+   `.github/workflows/android-release.yml` builds `libptts_ffi.so` cleanly via
+   `cargo-ndk` (gated by `BUILD_PHONON_NATIVE`) using NDK 27+/28+ with cached Rust
+   toolchains and Cargo registries before `assembleRelease` / `bundleRelease`.
+3. **16KB Page Alignment & ABI Feature Flags:** CI native builds targeting
+   `arm64-v8a` and `x86_64` MUST pass `-C strip=symbols -C link-arg=-Wl,-z,max-page-size=16384`,
+   with `+dotprod,+fp16` enabled on `aarch64-linux-android` so Android 15+ 16KB page-size
+   devices load `libptts_ffi.so` without alignment errors.
+4. **Safe Probing & Graceful Degradation (`PhononLibraryLocator`):** Loading `ptts_ffi`
+   via JNA MUST catch `UnsatisfiedLinkError` and any probe failure cleanly without crashing
+   the application (essential for local debug/preview builds lacking CI-built `.so` binaries).
+   When absent, `TtsEngine` MUST report `TtsAvailability.Unavailable` with a clear
+   Persian diagnostic message and keep audio playback controls disabled rather than falling
+   back to network TTS or dummy audio.
+5. **JNA ABI Safety & Minification Guard:** `PhononNativeBinding.kt` MUST preserve C ABI
+   alignment (`Byte` for C `bool`, `Long` for 64-bit `size_t`, `@Structure.FieldOrder` on
+   `PttsResultStruct`), keep JNA and callback classes protected in `app/proguard-rules.pro`,
+   and leave release minification/shrinking disabled (`isMinifyEnabled = false`).
+6. **Offline Execution, Thread Control & Language Negotiation:**
+   - Native synthesis runs strictly **offline** against the validated active model package
+     directory resolved from `ModelManifest` with ZERO additional Android permissions.
+   - `RAYON_NUM_THREADS` is configurable across `1`, `2`, or `4` (default `2`) prior to
+     model initialization.
+   - Engine initialization MUST attempt `"fa"` first in `ptts_new`; if rejected by upstream
+     phonemizer rules, it MUST fall back to `"none"` and record both `acceptedLanguageCode`
+     and `languageResolutionReason` in `NativeEngineDiagnostics` for the Diagnostics screen.
+7. **Sequential Role-Aware Playback & Resource Hygiene:** `ReadingPlaybackController` MUST
+   stream synthesized 24 kHz mono 16-bit PCM frames sentence-by-sentence via `AudioTrack`,
+   apply role-aware inter-item pauses (`TITLE`, `LIST_ITEM`, `BODY`), keep unimplemented
+   features (MP3 export, background service) disabled, and release native handles via
+   `ptts_free` on ViewModel clearance or engine teardown. Unit and Robolectric tests run
+   offline using `PhononNativeInterface` doubles.
+8. **Canonical Upstream Pinning, Shared Kill-Switch & Single-Source Build Helpers:**
+   پین بالادستی باید از ref معتبر استخراج شود، نه حدس دستی (در گام `v0.8.1` مقدار commit هدف پس از dereference تگ annotated برابر `c59d579471b6fb5d90bff307ed109b55b6e2c294` است)؛ هر گام بیلد نیتیو باید تابع کلید خاموش‌سازی مشترک (`BUILD_PHONON_NATIVE == 'true'`) باشد؛ و هر فایل حیاتی بیلد باید تنها یک نسخهٔ canonical با package سازگار داشته باشد (`buildSrc/src/main/java/com/ketabkhan/fontvalidation/VazirmatnFontValidator.java`).
 
 

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -267,6 +268,60 @@ fun DiagnosticsScreen(
               label = "نام مدل فعال",
               value = snapshot.activeModelName ?: "مدلی انتخاب نشده است",
             )
+          }
+        }
+
+        item(key = "native_engine_card") {
+          DiagnosticsSectionCard(
+            title = "موتور صوتی نیتیو (Phonon)",
+            icon = Icons.Default.GraphicEq,
+            modifier = Modifier.testTag("diagnostics_native_engine_card"),
+          ) {
+            val engine = snapshot.nativeEngine
+            DiagnosticsRow(
+              label = "وضعیت کتابخانهٔ نیتیو",
+              value = engine.libraryStatusText,
+            )
+            DiagnosticsRow(
+              label = "تگ و commit بالادستی پین‌شده",
+              value = "${engine.pinnedTag} (${engine.pinnedCommitSha.take(7)})",
+            )
+            DiagnosticsRow(
+              label = "وضعیت آمادگی مدل فعال",
+              value = if (engine.isModelReady) "آماده (${engine.activeModelName ?: "انتخاب‌شده"})" else "مدلی آماده نیست",
+            )
+            DiagnosticsRow(
+              label = "کد زبان پذیرفته‌شده",
+              value = engine.acceptedLanguageCode ?: "هنوز بارگذاری نشده (پیش‌فرض fa -> none)",
+            )
+            if (engine.languageResolutionReason != null) {
+              DiagnosticsRow(
+                label = "توضیح کد زبان",
+                value = engine.languageResolutionReason,
+              )
+            }
+            DiagnosticsRow(
+              label = "تعداد رشته‌های پردازشی",
+              value = "${PersianDigits.formatInt(engine.configuredThreads)} رشته (RAYON_NUM_THREADS)",
+            )
+            if (engine.lastLoadTimeMs != null) {
+              DiagnosticsRow(
+                label = "زمان آخرین بارگذاری مدل",
+                value = "${PersianDigits.formatLong(engine.lastLoadTimeMs)} میلی‌ثانیه",
+              )
+            }
+            if (engine.lastTtfaMs != null) {
+              DiagnosticsRow(
+                label = "تأخیر تا نخستین صدا (TTFA)",
+                value = "${PersianDigits.formatFloat(engine.lastTtfaMs.toFloat(), 1)} میلی‌ثانیه",
+              )
+            }
+            if (engine.lastSpeedMultiplier != null) {
+              DiagnosticsRow(
+                label = "ضریب سرعت نسبت به زمان واقعی",
+                value = "${PersianDigits.formatFloat(engine.lastSpeedMultiplier.toFloat(), 2)} برابر سرعت واقعی",
+              )
+            }
           }
         }
 
