@@ -129,4 +129,107 @@ class ModelCheckpointResolverTest {
     populateCompleteCheckpoint(File(depth4Dir, "a/b/c/d"))
     assertTrue(ModelCheckpointResolver.resolve(depth4Dir) is ModelCheckpointResolver.ResolutionResult.NotFound)
   }
+
+  @Test
+  fun `resolves official cilla-mini layout with safetensors voice embeddings in phonon_model`() {
+    val modelRoot = tempFolder.newFolder("official_cilla_mini")
+    // Root has model-level HF files (yaml/model/safetensors/prompts wav/samples/python), no json config/tokenizer
+    File(modelRoot, "config.yaml").writeText("model_type: cilla\n", Charsets.UTF_8)
+    File(modelRoot, "tokenizer.model").writeBytes(byteArrayOf(1, 2, 3, 4))
+    File(modelRoot, "model.safetensors").writeBytes(byteArrayOf(10, 20, 30, 40))
+    val rootPrompts = File(modelRoot, "prompts").apply { mkdirs() }
+    File(rootPrompts, "reference.wav").writeBytes(byteArrayOf(82, 73, 70, 70, 0, 0, 0, 0))
+    val samplesDir = File(modelRoot, "samples").apply { mkdirs() }
+    File(samplesDir, "demo.wav").writeBytes(byteArrayOf(82, 73, 70, 70, 0, 0, 0, 0))
+    File(modelRoot, "infer.py").writeText("print('cilla')\n", Charsets.UTF_8)
+
+    // phonon/model contains ONLY json config/tokenizer, model.safetensors, and voices/*.safetensors (no wav)
+    val checkpointDir = File(modelRoot, "phonon/model").apply { mkdirs() }
+    File(checkpointDir, "config.json").writeText("""{"model_type":"phonon"}""", Charsets.UTF_8)
+    File(checkpointDir, "tokenizer.json").writeText("""{"version":"1.0"}""", Charsets.UTF_8)
+    val mainWeights = File(checkpointDir, "model.safetensors").apply {
+      writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+    }
+    val voicesDir = File(checkpointDir, "voices").apply { mkdirs() }
+    File(voicesDir, "parisa.safetensors").writeBytes(byteArrayOf(9, 8, 7, 6))
+    File(voicesDir, "voice1.safetensors").writeBytes(byteArrayOf(5, 4, 3, 2))
+    File(voicesDir, "voice2.safetensors").writeBytes(byteArrayOf(1, 2, 3, 4))
+
+    val result = ModelCheckpointResolver.resolve(modelRoot)
+    assertTrue("Expected Found result for official cilla-mini layout but got $result", result is ModelCheckpointResolver.ResolutionResult.Found)
+    val found = result as ModelCheckpointResolver.ResolutionResult.Found
+    assertEquals("phonon/model", found.relativePath)
+    assertEquals(checkpointDir.canonicalPath, found.checkpointDir.canonicalPath)
+    assertEquals(mainWeights.canonicalPath, found.weightsFile.canonicalPath)
+    assertEquals(listOf("parisa", "voice1", "voice2"), found.voiceFiles.map { it.nameWithoutExtension })
+  }
+
+  @Test
+  fun `rejects empty voices folder or zero-byte safetensors voice files`() {
+    // Case 1: Empty voices directory
+    val emptyVoicesRoot = tempFolder.newFolder("empty_voices")
+    val emptyCheckpoint = File(emptyVoicesRoot, "phonon/model").apply { mkdirs() }
+    File(emptyCheckpoint, "config.json").writeText("""{"model_type":"phonon"}""", Charsets.UTF_8)
+    File(emptyCheckpoint, "tokenizer.json").writeText("""{"version":"1.0"}""", Charsets.UTF_8)
+    File(emptyCheckpoint, "model.safetensors").writeBytes(byteArrayOf(1, 2, 3, 4))
+    File(emptyCheckpoint, "voices").mkdirs()
+
+    val emptyResult = ModelCheckpointResolver.resolve(emptyVoicesRoot)
+    assertTrue(emptyResult is ModelCheckpointResolver.ResolutionResult.NotFound)
+    val emptyNotFound = emptyResult as ModelCheckpointResolver.ResolutionResult.NotFound
+    assertTrue(emptyNotFound.errorMessage.contains("فایل صوتی مرجع یا امبدینگ safetensors صدا"))
+    assertFalse(emptyNotFound.errorMessage.contains(tempFolder.root.absolutePath))
+
+    // Case 2: voices directory with only 0-byte safetensors files
+    val zeroByteRoot = tempFolder.newFolder("zero_byte_voices")
+    val zeroCheckpoint = File(zeroByteRoot, "phonon/model").apply { mkdirs() }
+    File(zeroCheckpoint, "config.json").writeText("""{"model_type":"phonon"}""", Charsets.UTF_8)
+    File(zeroCheckpoint, "tokenizer.json").writeText("""{"version":"1.0"}""", Charsets.UTF_8)
+    File(zeroCheckpoint, "model.safetensors").writeBytes(byteArrayOf(1, 2, 3, 4))
+    val zeroVoicesDir = File(zeroCheckpoint, "voices").apply { mkdirs() }
+    File(zeroVoicesDir, "parisa.safetensors").writeBytes(ByteArray(0))
+    File(zeroVoicesDir, "voice1.safetensors").writeBytes(ByteArray(0))
+
+    val zeroResult = ModelCheckpointResolver.resolve(zeroByteRoot)
+    assertTrue(zeroResult is ModelCheckpointResolver.ResolutionResult.NotFound)
+    val zeroNotFound = zeroResult as ModelCheckpointResolver.ResolutionResult.NotFound
+    assertTrue(zeroNotFound.errorMessage.contains("فایل صوتی مرجع یا امبدینگ safetensors صدا"))
+    assertFalse(zeroNotFound.errorMessage.contains(tempFolder.root.absolutePath))
+  }
+
+  @Test
+  fun `counts both wav and safetensors assets in voices while keeping weights selection strictly in checkpoint dir`() {
+    val modelRoot = tempFolder.newFolder("mixed_voices")
+    val checkpointDir = File(modelRoot, "phonon/model").apply { mkdirs() }
+    File(checkpointDir, "config.json").writeText("""{"model_type":"phonon"}""", Charsets.UTF_8)
+    File(checkpointDir, "tokenizer.json").writeText("""{"version":"1.0"}""", Charsets.UTF_8)
+    val checkpointWeights = File(checkpointDir, "model.safetensors").apply {
+      writeBytes(byteArrayOf(1, 2, 3, 4))
+    }
+    val voicesDir = File(checkpointDir, "voices").apply { mkdirs() }
+    File(voicesDir, "parisa.wav").writeBytes(byteArrayOf(82, 73, 70, 70, 0, 0, 0, 0))
+    // Deliberately make voice embedding larger than checkpoint weights to confirm voices/*.safetensors are never chosen as weights
+    File(voicesDir, "voice1.safetensors").writeBytes(ByteArray(256) { 7 })
+
+    val result = ModelCheckpointResolver.resolve(modelRoot)
+    assertTrue(result is ModelCheckpointResolver.ResolutionResult.Found)
+    val found = result as ModelCheckpointResolver.ResolutionResult.Found
+    assertEquals("phonon/model", found.relativePath)
+    assertEquals(checkpointWeights.canonicalPath, found.weightsFile.canonicalPath)
+    assertEquals(2, found.voiceFiles.size)
+    assertEquals(listOf("parisa", "voice1"), found.voiceFiles.map { it.nameWithoutExtension })
+  }
+
+  @Test
+  fun `root prompts with wav files alone does not qualify root as a complete checkpoint`() {
+    val modelRoot = tempFolder.newFolder("root_prompts_only")
+    File(modelRoot, "config.yaml").writeText("model_type: cilla\n", Charsets.UTF_8)
+    File(modelRoot, "tokenizer.model").writeBytes(byteArrayOf(1, 2, 3, 4))
+    File(modelRoot, "model.safetensors").writeBytes(byteArrayOf(1, 2, 3, 4))
+    val promptsDir = File(modelRoot, "prompts").apply { mkdirs() }
+    File(promptsDir, "parisa.wav").writeBytes(byteArrayOf(82, 73, 70, 70, 0, 0, 0, 0))
+
+    val result = ModelCheckpointResolver.resolve(modelRoot)
+    assertTrue(result is ModelCheckpointResolver.ResolutionResult.NotFound)
+  }
 }

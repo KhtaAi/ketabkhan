@@ -1202,8 +1202,13 @@ and testing invariants:
    Checkpoint discovery MUST run structurally via `ModelCheckpointResolver`
    checking for a directory containing all four required artifacts simultaneously
    (JSON config, `.safetensors` weights, JSON tokenizer, and a voices subfolder
-   with at least one reference audio file) in the canonical order: `.` ->
-   `phonon/model` -> `phonon` -> `model` -> breadth-first search up to depth 3.
+   with at least one reference audio file or `.safetensors` voice embedding —
+   «دست‌کم یک فایل صوتی مرجع یا امبدینگ safetensors صدا») in the canonical
+   order: `.` -> `phonon/model` -> `phonon` -> `model` -> breadth-first search up
+   to depth 3. In the official `cilla-mini` layout, checkpoint voices reside as
+   `voices/*.safetensors` inside `phonon/model`, whereas the `.wav` presence
+   requirement applies strictly at full-package validation level (`prompts/`)
+   and NOT inside the checkpoint directory itself.
 2. **Import-Time & Load-Time Path Resolution (No Re-Download Required):** The
    resolved relative checkpoint path MUST be persisted in `ModelManifest`
    (`checkpointRelativePath`) and re-resolved/migrated automatically at engine load

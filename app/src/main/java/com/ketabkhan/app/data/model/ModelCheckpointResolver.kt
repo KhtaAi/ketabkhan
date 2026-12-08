@@ -10,7 +10,8 @@ import java.io.File
  * 1. A JSON config file (e.g., `config.json`)
  * 2. A weights file ending in `.safetensors`
  * 3. A JSON tokenizer file (e.g., `tokenizer.json`)
- * 4. A voices subfolder (e.g., `voices/`, `prompts/`) containing at least one reference audio file
+ * 4. A voices subfolder (e.g., `voices/`, `prompts/`) containing at least one reference
+ *    audio file or `.safetensors` voice embedding
  *
  * Search priority:
  * 1. Model root itself (`.`)
@@ -23,6 +24,7 @@ object ModelCheckpointResolver {
 
   const val ROOT_RELATIVE_PATH = "."
   const val MAX_SEARCH_DEPTH = 3
+  private const val VOICE_EMBEDDING_EXTENSION = "safetensors"
 
   private val VOICE_SUBDIR_NAMES = listOf(
     "voices",
@@ -62,14 +64,14 @@ object ModelCheckpointResolver {
       if (hasConfigJson) add("پیکربندی JSON (${configFile!!.name})")
       if (hasSafetensors) add("وزن‌های safetensors. (${weightsFile!!.name})")
       if (hasTokenizerJson) add("توکنایزر JSON (${tokenizerFile!!.name})")
-      if (hasVoicesWithAudio) add("پوشهٔ صداها (${voicesDir!!.name}/ با ${voiceFiles.size} فایل صوتی)")
+      if (hasVoicesWithAudio) add("پوشهٔ صداها (${voicesDir!!.name}/ با ${voiceFiles.size} فایل صوتی مرجع یا امبدینگ safetensors صدا)")
     }
 
     fun missingLabels(): List<String> = buildList {
       if (!hasConfigJson) add("فایل پیکربندی JSON (config.json)")
       if (!hasSafetensors) add("فایل وزن‌های safetensors.")
       if (!hasTokenizerJson) add("فایل توکنایزر JSON (tokenizer.json)")
-      if (!hasVoicesWithAudio) add("زیرپوشهٔ صداها (voices/) با دست‌کم یک فایل صوتی مرجع")
+      if (!hasVoicesWithAudio) add("زیرپوشهٔ صداها (voices/) با دست‌کم یک فایل صوتی مرجع یا امبدینگ safetensors صدا")
     }
   }
 
@@ -113,7 +115,7 @@ object ModelCheckpointResolver {
           "فایل پیکربندی JSON (config.json)",
           "فایل وزن‌های safetensors.",
           "فایل توکنایزر JSON (tokenizer.json)",
-          "زیرپوشهٔ صداها (voices/) با دست‌کم یک فایل صوتی مرجع",
+          "زیرپوشهٔ صداها (voices/) با دست‌کم یک فایل صوتی مرجع یا امبدینگ safetensors صدا",
         ),
       )
     }
@@ -146,7 +148,7 @@ object ModelCheckpointResolver {
       if (!foundAnyConfig) add("فایل پیکربندی JSON (config.json)")
       if (!foundAnyWeights) add("فایل وزن‌های safetensors.")
       if (!foundAnyTokenizer) add("فایل توکنایزر JSON (tokenizer.json)")
-      if (!foundAnyVoices) add("زیرپوشهٔ صداها (voices/) با دست‌کم یک فایل صوتی مرجع")
+      if (!foundAnyVoices) add("زیرپوشهٔ صداها (voices/) با دست‌کم یک فایل صوتی مرجع یا امبدینگ safetensors صدا")
     }
 
     val errorMessage = buildNotFoundErrorMessage(inspections, missingAcross)
@@ -234,10 +236,10 @@ object ModelCheckpointResolver {
     var matchedVoiceFiles: List<File> = emptyList()
     for (preferredName in VOICE_SUBDIR_NAMES) {
       val candidateDir = subdirs.firstOrNull { it.name.equals(preferredName, ignoreCase = true) } ?: continue
-      val audioFiles = collectAudioFiles(candidateDir)
-      if (audioFiles.isNotEmpty()) {
+      val voiceAssetFiles = collectVoiceAssets(candidateDir)
+      if (voiceAssetFiles.isNotEmpty()) {
         matchedVoicesDir = candidateDir
-        matchedVoiceFiles = audioFiles
+        matchedVoiceFiles = voiceAssetFiles
         break
       }
     }
@@ -252,7 +254,7 @@ object ModelCheckpointResolver {
     )
   }
 
-  private fun collectAudioFiles(voicesDir: File): List<File> {
+  private fun collectVoiceAssets(voicesDir: File): List<File> {
     val collected = mutableListOf<File>()
     fun walk(dir: File, depth: Int) {
       if (depth > 2) return
@@ -262,7 +264,7 @@ object ModelCheckpointResolver {
       for (entry in children) {
         if (entry.isFile && entry.length() > 0L) {
           val ext = entry.extension.lowercase()
-          if (ext in AUDIO_EXTENSIONS) {
+          if (ext in AUDIO_EXTENSIONS || ext == VOICE_EMBEDDING_EXTENSION) {
             collected += entry
           }
         } else if (entry.isDirectory) {
@@ -283,7 +285,7 @@ object ModelCheckpointResolver {
     return buildString {
       append("هیچ پوشهٔ چک‌پوینت کاملی برای Phonon در بستهٔ مدل یافت نشد. ")
       if (foldersWithFindings.isEmpty()) {
-        append("هیچ‌یک از چهار فایل ضروری (config.json، وزن‌های safetensors.، tokenizer.json و زیرپوشهٔ صداها با فایل صوتی مرجع) پیدا نشد. ")
+        append("هیچ‌یک از چهار فایل ضروری (config.json، وزن‌های safetensors.، tokenizer.json و زیرپوشهٔ صداها با فایل صوتی مرجع یا امبدینگ safetensors صدا) پیدا نشد. ")
       } else {
         append("یافته‌ها به تفکیک پوشه: ")
         val perFolderSummary = foldersWithFindings.joinToString("؛ ") { info ->

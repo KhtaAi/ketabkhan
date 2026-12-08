@@ -440,4 +440,89 @@ class PhononTtsEngineTest {
     assertTrue(events[0] is TtsSynthesisEvent.Completed)
     assertEquals(0, fakeBinding.pttsNewCalls.size)
   }
+
+  @Test
+  fun `official cilla-mini zip with safetensors-only voices imports, preloads exact voice IDs, passes package_phonon_model to pttsNew, and migrates legacy manifest`() = runBlocking {
+    val modelsRoot = tempFolder.newFolder("models_root_cilla_official")
+    val headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}"""
+    val entries = linkedMapOf<String, ByteArray>()
+    // Official HuggingFace root entries
+    entries["cilla-mini/config.yaml"] = "model_type: cilla\n".toByteArray(Charsets.UTF_8)
+    entries["cilla-mini/tokenizer.model"] = byteArrayOf(1, 2, 3, 4)
+    entries["cilla-mini/model.safetensors"] = buildSafetensorsBytes(128, headerJson)
+    entries["cilla-mini/prompts/parisa.wav"] = buildRiffWavBytes()
+    entries["cilla-mini/samples/sample.wav"] = buildRiffWavBytes()
+    entries["cilla-mini/infer.py"] = "print('ok')\n".toByteArray(Charsets.UTF_8)
+    // Official phonon/model checkpoint with voices/*.safetensors ONLY (no wav inside phonon/model)
+    entries["cilla-mini/phonon/model/config.json"] = """{"model_type":"phonon"}""".toByteArray(Charsets.UTF_8)
+    entries["cilla-mini/phonon/model/model.safetensors"] = buildSafetensorsBytes(128, headerJson)
+    entries["cilla-mini/phonon/model/tokenizer.json"] = """{"version":"1.0"}""".toByteArray(Charsets.UTF_8)
+    entries["cilla-mini/phonon/model/voices/parisa.safetensors"] = byteArrayOf(10, 11, 12, 13)
+    entries["cilla-mini/phonon/model/voices/voice1.safetensors"] = byteArrayOf(14, 15, 16, 17)
+    entries["cilla-mini/phonon/model/voices/voice2.safetensors"] = byteArrayOf(18, 19, 20, 21)
+
+    val zipBytes = ByteArrayOutputStream().apply {
+      ZipOutputStream(this).use { zos ->
+        for ((name, bytes) in entries) {
+          zos.putNextEntry(ZipEntry(name))
+          zos.write(bytes)
+          zos.closeEntry()
+        }
+      }
+    }.toByteArray()
+
+    val importer = ModelImporter(
+      context = context,
+      validator = ModelPackageValidator(minWeightsSizeBytes = 64L),
+      availableSpaceProvider = { 2_000_000_000L },
+    )
+    val repo = TtsModelRepository(context, importer, modelsRoot)
+    repo.acceptLicense()
+    val outcome = repo.importFromZipStream(
+      zipStreamProvider = { ByteArrayInputStream(zipBytes) },
+      zipDisplayName = "cilla-mini.zip",
+      zipFileSizeBytes = zipBytes.size.toLong(),
+    )
+    assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
+    val manifest = (outcome as ModelRepositoryImportOutcome.Success).manifest
+    assertEquals("phonon/model", manifest.checkpointRelativePath)
+
+    val expectedCheckpointDir = File(manifest.rootDirPath, "package/phonon/model")
+    val fakeBinding = FakePhononNativeInterface(
+      supportFaLanguage = false,
+      reportedVoices = listOf("parisa", "voice1", "voice2"),
+    )
+    PhononLibraryLocator.setTestBinding(fakeBinding)
+    val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
+
+    // Preload voice listing (before synthesizeSentence creates a native handle)
+    val preloadedVoices = engine.listAvailableVoices()
+    assertEquals(listOf("parisa", "voice1", "voice2"), preloadedVoices.map { it.id })
+    assertFalse(preloadedVoices.any { it.id.startsWith("voice_") })
+
+    val events = engine.synthesizeSentence("سلام دنیا").toList()
+    assertTrue(events.any { it is TtsSynthesisEvent.Completed })
+    assertEquals(expectedCheckpointDir.absolutePath, fakeBinding.pttsNewCalls[0].first)
+    engine.release()
+
+    // Verify legacy manifest missing checkpointRelativePath migrates to "phonon/model" on load without re-download
+    val legacyManifest = manifest.copy(checkpointRelativePath = null)
+    val perModelManifestFile = File(manifest.rootDirPath, "manifest.json")
+    perModelManifestFile.writeText(ModelManifestJson.toJson(legacyManifest).toString(2), Charsets.UTF_8)
+    File(modelsRoot, "models_index.json").writeText(
+      """{"activeModelId":"${legacyManifest.id}","licenseAccepted":true,"models":[${ModelManifestJson.toJson(legacyManifest)}]}""",
+      Charsets.UTF_8,
+    )
+
+    val migratedRepo = TtsModelRepository(context, importer, modelsRoot)
+    val legacyBinding = FakePhononNativeInterface(supportFaLanguage = false)
+    val migratedEngine = PhononTtsEngine(context, migratedRepo, bindingProvider = { legacyBinding })
+
+    val legacyEvents = migratedEngine.synthesizeSentence("سلام").toList()
+    assertTrue(legacyEvents.any { it is TtsSynthesisEvent.Completed })
+    assertEquals(expectedCheckpointDir.absolutePath, legacyBinding.pttsNewCalls[0].first)
+    assertEquals("phonon/model", migratedRepo.activeModel.value?.checkpointRelativePath)
+    val persistedJson = JSONObject(perModelManifestFile.readText(Charsets.UTF_8))
+    assertEquals("phonon/model", persistedJson.optString("checkpointRelativePath"))
+  }
 }
