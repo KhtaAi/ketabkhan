@@ -1,5 +1,7 @@
 package com.ketabkhan.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
@@ -20,10 +25,12 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.ImageNotSupported
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -31,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -168,6 +176,10 @@ internal fun PageTextCard(
   page: ExtractedPage,
   textSource: BookTextSource,
   displayFormat: BookDisplayFormat = BookDisplayFormat.STRUCTURED,
+  canStartPlayback: Boolean = false,
+  onStartFromBlock: ((String, Int) -> Unit)? = null,
+  activeBlockId: String? = null,
+  followActive: Boolean = false,
 ) {
   var isSpacingExpanded by rememberSaveable(page.pageNumber) { mutableStateOf(false) }
   val displayedText = when (textSource) {
@@ -269,7 +281,13 @@ internal fun PageTextCard(
         }
 
         showStructured -> {
-          StructuredPageBlocksColumn(page = page)
+          StructuredPageBlocksColumn(
+            page = page,
+            canStartPlayback = canStartPlayback && showStructured,
+            onStartFromBlock = onStartFromBlock,
+            activeBlockId = if (followActive && showStructured) activeBlockId else null,
+            followActive = followActive && showStructured,
+          )
         }
 
         else -> {
@@ -390,11 +408,34 @@ internal fun RangePreviewContent(
   onReextractClick: () -> Unit,
   onDismissError: () -> Unit,
   modifier: Modifier = Modifier,
+  onStartFromItem: ((Int) -> Unit)? = null,
+  activeItemOrder: Int? = null,
+  followActive: Boolean = false,
 ) {
   val summary = state.rangeSummary
   val textSource = state.textSource
   val plan = summary.readingPlan
+  val rangeListState = rememberLazyListState()
+
+  val headerItemCount =
+    (if (state.isReextracting && state.reextractionProgress != null) 1 else 0) +
+      (if (state.reextractionError != null) 1 else 0) +
+      (if (state.content.isCacheOutdated) 1 else 0) +
+      (if (summary.emptyPageCount > 0) 1 else 0) +
+      1 + // range_summary_card
+      1   // reading_plan_header
+
+  LaunchedEffect(activeItemOrder, followActive, textSource, plan.items.size) {
+    if (!followActive || textSource != BookTextSource.CLEANED) return@LaunchedEffect
+    val order = activeItemOrder ?: return@LaunchedEffect
+    val idx = plan.items.indexOfFirst { it.order == order }
+    if (idx >= 0) {
+      rangeListState.animateScrollToItem(headerItemCount + idx)
+    }
+  }
+
   LazyColumn(
+    state = rangeListState,
     modifier = modifier.testTag("range_preview_list"),
     contentPadding = PaddingValues(bottom = 16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -498,7 +539,11 @@ internal fun RangePreviewContent(
         }
 
         items(plan.items, key = { "ri_${it.order}_${it.sourceBlockId}" }) { item ->
-          ReadingPlanItemCard(item = item)
+          ReadingPlanItemCard(
+            item = item,
+            onStartFromItem = onStartFromItem,
+            isActive = followActive && activeItemOrder != null && item.order == activeItemOrder,
+          )
         }
       }
 
@@ -567,19 +612,38 @@ internal fun RangePreviewContent(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ReadingPlanItemCard(item: ReadingItem) {
+private fun ReadingPlanItemCard(
+  item: ReadingItem,
+  onStartFromItem: ((Int) -> Unit)? = null,
+  isActive: Boolean = false,
+) {
+  val bringIntoViewRequester = remember { BringIntoViewRequester() }
+  LaunchedEffect(isActive) {
+    if (isActive) {
+      bringIntoViewRequester.bringIntoView()
+    }
+  }
+
   Card(
     shape = RoundedCornerShape(14.dp),
     colors = CardDefaults.cardColors(
-      containerColor = if (item.role == DocumentBlockType.PAGE_TITLE || item.role == DocumentBlockType.SUBTITLE) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-      } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+      containerColor = when {
+        isActive -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        item.role == DocumentBlockType.PAGE_TITLE || item.role == DocumentBlockType.SUBTITLE ->
+          MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
       },
     ),
+    border = if (isActive) {
+      BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.50f))
+    } else {
+      null
+    },
     modifier = Modifier
       .fillMaxWidth()
+      .bringIntoViewRequester(bringIntoViewRequester)
       .semantics(mergeDescendants = true) {}
       .testTag("reading_item_${item.order}"),
   ) {
@@ -608,25 +672,64 @@ private fun ReadingPlanItemCard(item: ReadingItem) {
             )
           }
           BlockRoleBadge(type = item.role)
+          if (isActive) {
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier
+                .semantics(mergeDescendants = true) {}
+                .testTag("active_reading_item_badge"),
+            ) {
+              Text(
+                text = "در حال خواندن",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+          }
         }
 
         val pauseSec = PersianDigits.toPersianDigits(
           String.format(java.util.Locale.US, "%.1f", item.pauseAfterMillis / 1000f).replace('.', '٫')
         )
-        Text(
-          text = "ص ${PersianDigits.formatInt(item.pageNumber)} • مکث ${pauseSec}ث",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "ص ${PersianDigits.formatInt(item.pageNumber)} • مکث ${pauseSec}ث",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (onStartFromItem != null) {
+            IconButton(
+              onClick = { onStartFromItem((item.order - 1).coerceAtLeast(0)) },
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("start_from_item_${item.order}"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "شروع خواندن از اینجا",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+        }
       }
 
       DirectionalBlockText(
         text = item.spokenText,
         language = item.language,
-        style = if (item.role == DocumentBlockType.PAGE_TITLE) {
-          MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-        } else {
-          MaterialTheme.typography.bodyMedium
+        style = when {
+          item.role == DocumentBlockType.PAGE_TITLE ->
+            MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+          isActive ->
+            MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+          else ->
+            MaterialTheme.typography.bodyMedium
         },
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth(),

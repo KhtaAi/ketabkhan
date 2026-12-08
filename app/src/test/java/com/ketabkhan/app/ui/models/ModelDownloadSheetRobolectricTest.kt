@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -132,12 +133,20 @@ class ModelDownloadSheetRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("license_accept_button").performClick()
     ShadowLooper.idleMainLooper()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      ShadowLooper.idleMainLooper()
+      composeTestRule.onAllNodesWithTag("import_from_folder_option").fetchSemanticsNodes().isNotEmpty()
+    }
     composeTestRule.waitForIdle()
 
     // Both SAF options and HF option are displayed in ModelImportSheet
     composeTestRule.onNodeWithTag("import_from_folder_option").assertIsDisplayed()
     composeTestRule.onNodeWithTag("import_from_zip_option").assertIsDisplayed()
     composeTestRule.onNodeWithTag("import_from_hf_option").assertIsDisplayed().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      ShadowLooper.idleMainLooper()
+      composeTestRule.onAllNodesWithTag("model_download_sheet").fetchSemanticsNodes().isNotEmpty()
+    }
     composeTestRule.waitForIdle()
 
     // ModelDownloadSheet opens with defaults & remember switch OFF

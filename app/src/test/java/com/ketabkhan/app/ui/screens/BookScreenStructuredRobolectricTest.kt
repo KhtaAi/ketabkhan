@@ -90,25 +90,35 @@ class BookScreenStructuredRobolectricTest {
     val loaded = viewModel.uiState.value as BookUiState.Loaded
     assertEquals(BookDisplayFormat.STRUCTURED, loaded.displayFormat)
 
-    // Structured tabs & reading settings button visible
-    composeTestRule.onNodeWithTag("structured_view_tab").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("plain_view_tab").assertIsDisplayed()
+    // Display settings & reading settings buttons visible; top controls bar removed from main screen
+    composeTestRule.onNodeWithTag("book_display_settings_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("reading_settings_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("book_top_controls_bar").assertDoesNotExist()
 
     // Structured badge labels render on page 1
     composeTestRule.onNodeWithText("فهرست مطالب").assertIsDisplayed()
     composeTestRule.onNodeWithText("مقدمه").assertIsDisplayed()
 
-    // Switch to plain view
-    composeTestRule.onNodeWithTag("plain_view_tab").performClick()
+    // Open display settings sheet, verify structured/plain tabs, and switch to plain view
+    composeTestRule.onNodeWithTag("book_display_settings_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("book_display_settings_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("structured_view_tab").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("plain_view_tab").assertIsDisplayed().performClick()
     composeTestRule.waitForIdle()
     assertEquals(BookDisplayFormat.PLAIN, (viewModel.uiState.value as BookUiState.Loaded).displayFormat)
+    composeTestRule.onNodeWithTag("display_settings_done_button").performClick()
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("page_text_1").assertTextContains("فهرست مطالب", substring = true)
 
-    // Switch back to structured view
+    // Switch back to structured view via display settings sheet
+    composeTestRule.onNodeWithTag("book_display_settings_button").performClick()
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("structured_view_tab").performClick()
     composeTestRule.waitForIdle()
     assertEquals(BookDisplayFormat.STRUCTURED, (viewModel.uiState.value as BookUiState.Loaded).displayFormat)
+    composeTestRule.onNodeWithTag("display_settings_done_button").performClick()
+    composeTestRule.waitForIdle()
 
     // Open Reading Settings modal, toggle footnotes ON, pick SHORT pause, save
     composeTestRule.onNodeWithTag("reading_settings_button").performClick()
@@ -126,8 +136,12 @@ class BookScreenStructuredRobolectricTest {
     assertFalse(afterSettings.readingSettings.readHeadersAndFooters)
     assertTrue(settingsRepo.settings.value.readFootnotes)
 
-    // Switch to Selected Range preview tab and verify ordered role-tagged reading items
+    // Switch to Selected Range preview tab via display settings sheet and verify ordered role-tagged reading items
+    composeTestRule.onNodeWithTag("book_display_settings_button").performClick()
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("selected_range_tab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("display_settings_done_button").performClick()
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("reading_plan_header").assertIsDisplayed()

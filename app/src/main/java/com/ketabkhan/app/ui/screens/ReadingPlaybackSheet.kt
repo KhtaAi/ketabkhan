@@ -1,9 +1,5 @@
 package com.ketabkhan.app.ui.screens
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,7 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -90,15 +84,13 @@ fun ReadingPlaybackSheet(
   val testMetrics by viewModel.playbackTestMetrics.collectAsStateWithLifecycle()
   val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
   val selectedVoice by viewModel.selectedVoice.collectAsStateWithLifecycle()
+  val activePlaybackPlan by viewModel.activePlaybackPlan.collectAsStateWithLifecycle()
   val configuredThreads = viewModel.configuredThreads
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
   val loaded = uiState as? BookUiState.Loaded
-  val readingPlan = loaded?.rangeSummary?.readingPlan ?: ReadingPlan(emptyList(), emptyList(), 1, 1)
-
-  // Keep screen on during playback (no special permissions needed)
-  val isAudioActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.Synthesizing
-  KeepScreenOn(enabled = isAudioActive)
+  val rangePlan = loaded?.rangeSummary?.readingPlan ?: ReadingPlan(emptyList(), emptyList(), 1, 1)
+  val readingPlan = activePlaybackPlan ?: rangePlan
 
   ModalBottomSheet(
     onDismissRequest = onDismiss,
@@ -200,7 +192,10 @@ fun ReadingPlaybackSheet(
           PlaybackControlsRow(
             playbackState = playbackState,
             readingPlan = readingPlan,
-            onStart = { viewModel.startReadingPlayback() },
+            onStart = {
+              viewModel.startReadingPlayback()
+              onDismiss()
+            },
             onPause = { viewModel.pauseReadingPlayback() },
             onResume = { viewModel.resumeReadingPlayback() },
             onStop = { viewModel.stopReadingPlayback() },
@@ -749,24 +744,4 @@ private fun DocumentBlockType.persianLabel(): String {
     DocumentBlockType.REFERENCE_MARK -> "ارجاع"
     DocumentBlockType.EMPTY -> "خالی"
   }
-}
-
-@Composable
-private fun KeepScreenOn(enabled: Boolean) {
-  val context = LocalContext.current
-  DisposableEffect(enabled) {
-    val activity = context.findActivity()
-    if (enabled && activity != null) {
-      activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-    onDispose {
-      activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    }
-  }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-  is Activity -> this
-  is ContextWrapper -> baseContext.findActivity()
-  else -> null
 }

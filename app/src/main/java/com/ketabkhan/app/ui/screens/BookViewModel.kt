@@ -156,6 +156,9 @@ class BookViewModel(
   private val _availableVoices = MutableStateFlow<List<TtsVoice>>(emptyList())
   val availableVoices: StateFlow<List<TtsVoice>> = _availableVoices.asStateFlow()
 
+  private val _activePlaybackPlan = MutableStateFlow<ReadingPlan?>(null)
+  val activePlaybackPlan: StateFlow<ReadingPlan?> = _activePlaybackPlan.asStateFlow()
+
   init {
     loadBook()
     viewModelScope.launch {
@@ -191,9 +194,46 @@ class BookViewModel(
     }
   }
 
-  fun startReadingPlayback() {
+  fun startReadingPlayback(startIndex: Int = 0) {
     val loaded = _uiState.value as? BookUiState.Loaded ?: return
-    playbackController.startPlayback(loaded.rangeSummary.readingPlan)
+    val plan = loaded.rangeSummary.readingPlan
+    _activePlaybackPlan.value = plan
+    playbackController.startPlayback(plan, startIndex = startIndex)
+  }
+
+  fun startPlaybackFromBlock(blockId: String, pageNumber: Int) {
+    val loaded = _uiState.value as? BookUiState.Loaded ?: return
+    val pages = loaded.content.pages
+    if (pages.isEmpty()) return
+
+    val minPage = pages.minOf { it.pageNumber }
+    val lastPage = pages.maxOf { it.pageNumber }
+    val targetPage = pageNumber.coerceIn(minPage, lastPage)
+    val settings = loaded.readingSettings
+
+    viewModelScope.launch {
+      val plan = withContext(Dispatchers.Default) {
+        ReadingPlanBuilder.build(
+          pages = pages,
+          startPage = targetPage,
+          endPage = lastPage,
+          settings = settings,
+        )
+      }
+      val blockPrefix = "${blockId}_"
+      val matchIndex = plan.items.indexOfFirst { item ->
+        item.sourceBlockId == blockId || item.sourceBlockId.startsWith(blockPrefix)
+      }
+      val startIndex = if (matchIndex >= 0) {
+        matchIndex
+      } else {
+        val pageFirstIndex = plan.items.indexOfFirst { it.pageNumber == targetPage }
+        if (pageFirstIndex >= 0) pageFirstIndex else 0
+      }
+
+      _activePlaybackPlan.value = plan
+      playbackController.startPlayback(plan, startIndex = startIndex)
+    }
   }
 
   fun pauseReadingPlayback() {
@@ -206,6 +246,7 @@ class BookViewModel(
 
   fun stopReadingPlayback() {
     playbackController.stopPlayback()
+    _activePlaybackPlan.value = null
   }
 
   fun testSampleSentence(

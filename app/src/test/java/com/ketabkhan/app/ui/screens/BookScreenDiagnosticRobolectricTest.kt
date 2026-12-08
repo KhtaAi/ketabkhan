@@ -119,7 +119,12 @@ class BookScreenDiagnosticRobolectricTest {
     composeTestRule.onNodeWithTag("page_text_1")
       .assertTextContains("۱۲۹۹ رضاخان می‌زد و نوش\u200Cآفرین", substring = true)
 
+    composeTestRule.onNodeWithTag("book_display_settings_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("book_display_settings_sheet").assertIsDisplayed()
     composeTestRule.onNodeWithTag("raw_text_tab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("display_settings_done_button").performClick()
     composeTestRule.waitForIdle()
 
     val currentState = viewModel.uiState.value as BookUiState.Loaded

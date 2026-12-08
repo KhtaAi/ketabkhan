@@ -67,6 +67,7 @@ class PhononTtsEngineTest {
   ) : PhononNativeInterface {
     val dummyHandle: Pointer = Pointer.createConstant(0x1337L)
     val pttsNewCalls = mutableListOf<Triple<String, Int, String>>()
+    val speakTextCalls = mutableListOf<String>()
     val pttsFreeCalls = AtomicInteger(0)
     val setVoiceCalls = mutableListOf<String>()
     val setLanguageCalls = mutableListOf<String>()
@@ -89,6 +90,7 @@ class PhononTtsEngineTest {
       text: String,
       onAudio: (FloatArray) -> Boolean,
     ): PhononSynthesisResult {
+      speakTextCalls.add(text)
       if (failSynthesis) {
         throw IllegalStateException("Synthesis kernel failed")
       }
@@ -524,5 +526,58 @@ class PhononTtsEngineTest {
     assertEquals("phonon/model", migratedRepo.activeModel.value?.checkpointRelativePath)
     val persistedJson = JSONObject(perModelManifestFile.readText(Charsets.UTF_8))
     assertEquals("phonon/model", persistedJson.optString("checkpointRelativePath"))
+  }
+
+  @Test
+  fun `synthesizeSentence normalizes digits, punctuation, hamza, and ZWNJ at native boundary only without touching manifest or invoking native on punctuation-only input`() = runBlocking {
+    val modelsRoot = tempFolder.newFolder("models_root_speech_norm")
+    val zipBytes = buildValidPhononZipBytes()
+
+    val importer = ModelImporter(
+      context = context,
+      validator = ModelPackageValidator(minWeightsSizeBytes = 64L),
+      availableSpaceProvider = { 2_000_000_000L },
+    )
+    val repo = TtsModelRepository(context, importer, modelsRoot)
+    repo.acceptLicense()
+    val outcome = repo.importFromZipStream(
+      zipStreamProvider = { ByteArrayInputStream(zipBytes) },
+      zipDisplayName = "cilla-mini.zip",
+      zipFileSizeBytes = zipBytes.size.toLong(),
+    )
+    assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
+    val originalManifest = (outcome as ModelRepositoryImportOutcome.Success).manifest
+
+    val fakeBinding = FakePhononNativeInterface(supportFaLanguage = false)
+    PhononLibraryLocator.setTestBinding(fakeBinding)
+    val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
+
+    // Punctuation-only sentence must emit Completed with zero native calls
+    val punctOnlyEvents = engine.synthesizeSentence("«...،؛()!»").toList()
+    assertEquals(1, punctOnlyEvents.size)
+    assertTrue(punctOnlyEvents[0] is TtsSynthesisEvent.Completed)
+    assertEquals(0, fakeBinding.pttsNewCalls.size)
+    assertEquals(0, fakeBinding.speakTextCalls.size)
+
+    // Realistic Persian sentence with digits, punctuation, percent, hamza, and ZWNJ
+    val rawDisplaySentence = "در سال ۱۲۹۹، رضاخان (۶۰٪) به «تهران» رفت؛ صفحهٔ ۱۵‌مین..."
+    val events = engine.synthesizeSentence(rawDisplaySentence).toList()
+    assertTrue(events.any { it is TtsSynthesisEvent.Completed })
+
+    assertEquals(1, fakeBinding.speakTextCalls.size)
+    val spokenSentToNative = fakeBinding.speakTextCalls[0]
+    assertEquals(
+      "در سال هزار و دویست و نود و نه رضاخان شصت درصد به تهران رفت صفحهی پانزدهمین",
+      spokenSentToNative,
+    )
+    assertFalse(spokenSentToNative.any { it in '0'..'9' || it in '۰'..'۹' || it in '٠'..'٩' })
+    assertFalse(spokenSentToNative.contains('\u200C'))
+    assertFalse(spokenSentToNative.contains('،'))
+    assertFalse(spokenSentToNative.contains('«'))
+    assertFalse(spokenSentToNative.contains('٪'))
+
+    // Manifest metadata stays completely untouched
+    assertEquals(originalManifest.displayName, repo.activeModel.value?.displayName)
+    assertEquals(originalManifest.checkpointRelativePath, repo.activeModel.value?.checkpointRelativePath)
   }
 }

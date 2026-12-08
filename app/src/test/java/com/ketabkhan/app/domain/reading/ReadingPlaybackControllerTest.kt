@@ -297,4 +297,55 @@ class ReadingPlaybackControllerTest {
     assertNull("Zero-sample synthesis must never produce benchmark metrics", controller.testMetrics.value)
     assertTrue(controller.state.value is PlaybackState.Error)
   }
+
+  @Test
+  fun `startPlayback with positive startIndex synthesizes only from that index onward`() = runTest {
+    val engine = FakeTtsEngine()
+    val sink = FakeAudioSink()
+    val controller = ReadingPlaybackController(engine, sink, this, UnconfinedTestDispatcher(testScheduler))
+
+    val plan = ReadingPlan(
+      items = listOf(
+        ReadingItem(
+          order = 1,
+          role = DocumentBlockType.PAGE_TITLE,
+          spokenText = "قلم اول نباید خوانده شود",
+          pageNumber = 1,
+          pauseAfterMillis = 1000L,
+          sourceBlockId = "b1",
+        ),
+        ReadingItem(
+          order = 2,
+          role = DocumentBlockType.BODY_PARAGRAPH,
+          spokenText = "قلم دوم نقطه شروع",
+          pageNumber = 1,
+          pauseAfterMillis = 350L,
+          sourceBlockId = "b2",
+        ),
+        ReadingItem(
+          order = 3,
+          role = DocumentBlockType.BODY_PARAGRAPH,
+          spokenText = "قلم سوم انتهای برنامه",
+          pageNumber = 2,
+          pauseAfterMillis = 400L,
+          sourceBlockId = "b3",
+        ),
+      ),
+      skippedBlocks = emptyList(),
+      startPage = 1,
+      endPage = 2,
+    )
+
+    controller.startPlayback(plan, startIndex = 1)
+    advanceUntilIdle()
+
+    assertEquals(
+      listOf("قلم دوم نقطه شروع", "قلم سوم انتهای برنامه"),
+      engine.synthesizeCalls,
+    )
+    assertEquals(960L, sink.totalAudioSamplesWritten.get())
+    assertEquals(750L, sink.totalSilenceMillisWritten.get())
+    assertTrue(controller.state.value is PlaybackState.Completed)
+    assertEquals(3, (controller.state.value as PlaybackState.Completed).totalItemsPlayed)
+  }
 }

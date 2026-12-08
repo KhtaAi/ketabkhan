@@ -1,5 +1,9 @@
 package com.ketabkhan.app.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
@@ -46,6 +51,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -68,9 +75,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ketabkhan.app.data.pdf.BlockLanguage
 import com.ketabkhan.app.data.pdf.PdfQualityStatus
+import com.ketabkhan.app.domain.reading.PlaybackState
 import com.ketabkhan.app.domain.text.BidiDirectionIsolator
 import com.ketabkhan.app.domain.text.PersianDigits
 import com.ketabkhan.app.domain.text.SearchResult
+import com.ketabkhan.app.domain.tts.TtsAvailability
 import com.ketabkhan.app.ui.components.ErrorBanner
 import com.ketabkhan.app.ui.components.ExtractionProgressCard
 import com.ketabkhan.app.ui.components.OutdatedCacheBanner
@@ -88,11 +97,20 @@ fun BookScreen(
   val isSearchActive by viewModel.isSearchActive.collectAsStateWithLifecycle()
   val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
   val scrollToPageEvent by viewModel.scrollToPageEvent.collectAsStateWithLifecycle()
+  val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+  val activePlaybackPlan by viewModel.activePlaybackPlan.collectAsStateWithLifecycle()
+
+  val followAlong = remember(playbackState, activePlaybackPlan) {
+    deriveFollowAlongUiState(playbackState, activePlaybackPlan)
+  }
+  val isAudioActive = playbackState is PlaybackState.Playing || playbackState is PlaybackState.Synthesizing
+  KeepScreenOn(enabled = isAudioActive)
 
   LaunchedEffect(viewModel) {
     viewModel.refreshTtsAvailability()
   }
 
+  var showDisplaySettings by rememberSaveable { mutableStateOf(false) }
   var showRangePicker by rememberSaveable { mutableStateOf(false) }
   var showReadingSettings by rememberSaveable { mutableStateOf(false) }
   var showSearchSheet by rememberSaveable { mutableStateOf(false) }
@@ -149,6 +167,17 @@ fun BookScreen(
               )
             }
             IconButton(
+              onClick = { showDisplaySettings = true },
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("book_display_settings_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Default.DashboardCustomize,
+                contentDescription = "تنظیمات نمایش و بازه",
+              )
+            }
+            IconButton(
               onClick = { showReadingSettings = true },
               modifier = Modifier
                 .minimumInteractiveComponentSize()
@@ -180,11 +209,23 @@ fun BookScreen(
     },
     bottomBar = {
       if (loadedState != null) {
-        TtsActionFooter(
-          ttsAvailability = loadedState.ttsAvailability,
-          onReadAloudClick = { showPlaybackSheet = true },
-          onOpenModels = onOpenModels,
-        )
+        if (playbackState != PlaybackState.Idle) {
+          val miniTotalItems = (activePlaybackPlan ?: loadedState.rangeSummary.readingPlan).items.size
+          PlaybackMiniBar(
+            playbackState = playbackState,
+            fallbackTotalItems = miniTotalItems,
+            onPause = { viewModel.pauseReadingPlayback() },
+            onResume = { viewModel.resumeReadingPlayback() },
+            onStop = { viewModel.stopReadingPlayback() },
+            onExpand = { showPlaybackSheet = true },
+          )
+        } else {
+          TtsActionFooter(
+            ttsAvailability = loadedState.ttsAvailability,
+            onReadAloudClick = { showPlaybackSheet = true },
+            onOpenModels = onOpenModels,
+          )
+        }
       }
     },
   ) { innerPadding ->
@@ -230,12 +271,34 @@ fun BookScreen(
               state = state,
               scrollToPageEvent = scrollToPageEvent,
               onScrollConsumed = { viewModel.consumeScrollToPage() },
-              onViewModeChange = { viewModel.setViewMode(it) },
-              onTextSourceChange = { viewModel.setTextSource(it) },
-              onDisplayFormatChange = { viewModel.setDisplayFormat(it) },
-              onOpenRangePicker = { showRangePicker = true },
               onReextractClick = { viewModel.reextractBook() },
               onDismissError = { viewModel.dismissReextractionError() },
+              onStartPlaybackFromItem = { startIndex ->
+                viewModel.startReadingPlayback(startIndex = startIndex)
+              },
+              onStartPlaybackFromBlock = { blockId, pageNumber ->
+                viewModel.startPlaybackFromBlock(blockId = blockId, pageNumber = pageNumber)
+              },
+              activeBlockId = followAlong.activeBlockId,
+              activePageNumber = followAlong.activePageNumber,
+              activeItemOrder = followAlong.activeItemOrder,
+              followActive = followAlong.followActive,
+            )
+          }
+
+          if (showDisplaySettings) {
+            BookDisplaySettingsSheet(
+              viewMode = state.viewMode,
+              displayFormat = state.displayFormat,
+              textSource = state.textSource,
+              onViewModeChange = { viewModel.setViewMode(it) },
+              onDisplayFormatChange = { viewModel.setDisplayFormat(it) },
+              onTextSourceChange = { viewModel.setTextSource(it) },
+              onOpenRangePicker = {
+                showDisplaySettings = false
+                showRangePicker = true
+              },
+              onDismiss = { showDisplaySettings = false },
             )
           }
 
@@ -304,18 +367,21 @@ internal fun BookLoadedContent(
   state: BookUiState.Loaded,
   scrollToPageEvent: Pair<Int, Long>?,
   onScrollConsumed: () -> Unit,
-  onViewModeChange: (BookViewMode) -> Unit,
-  onTextSourceChange: (BookTextSource) -> Unit,
-  onDisplayFormatChange: (BookDisplayFormat) -> Unit,
-  onOpenRangePicker: () -> Unit,
   onReextractClick: () -> Unit,
   onDismissError: () -> Unit,
+  onStartPlaybackFromItem: ((Int) -> Unit)? = null,
+  onStartPlaybackFromBlock: ((String, Int) -> Unit)? = null,
+  activeBlockId: String? = null,
+  activePageNumber: Int? = null,
+  activeItemOrder: Int? = null,
+  followActive: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   val listState = rememberLazyListState()
   val quality = state.content.meta.qualityReport
   val qualityWarningMessage = quality.warningMessage?.takeIf { quality.status != PdfQualityStatus.OK }
   val hasQualityWarning = qualityWarningMessage != null
+  val canStartPlayback = state.ttsAvailability is TtsAvailability.Ready
 
   LaunchedEffect(scrollToPageEvent, state.viewMode) {
     val event = scrollToPageEvent ?: return@LaunchedEffect
@@ -327,6 +393,16 @@ internal fun BookLoadedContent(
       listState.animateScrollToItem(headerOffset + pageIndex)
     }
     onScrollConsumed()
+  }
+
+  LaunchedEffect(activePageNumber, followActive, state.viewMode) {
+    if (!followActive || state.viewMode != BookViewMode.FULL_PAGES) return@LaunchedEffect
+    val targetPageNumber = activePageNumber ?: return@LaunchedEffect
+    val pageIndex = state.content.pages.indexOfFirst { it.pageNumber == targetPageNumber }
+    if (pageIndex >= 0) {
+      val headerOffset = (if (state.content.isCacheOutdated) 1 else 0) + (if (hasQualityWarning) 1 else 0)
+      listState.animateScrollToItem(headerOffset + pageIndex)
+    }
   }
 
   Column(
@@ -349,16 +425,6 @@ internal fun BookLoadedContent(
         modifier = Modifier.padding(16.dp),
       )
     }
-
-    BookTopControlsBar(
-      viewMode = state.viewMode,
-      displayFormat = state.displayFormat,
-      textSource = state.textSource,
-      onViewModeChange = onViewModeChange,
-      onDisplayFormatChange = onDisplayFormatChange,
-      onTextSourceChange = onTextSourceChange,
-      onOpenRangePicker = onOpenRangePicker,
-    )
 
     when (state.viewMode) {
       BookViewMode.FULL_PAGES -> {
@@ -397,6 +463,10 @@ internal fun BookLoadedContent(
               page = page,
               textSource = state.textSource,
               displayFormat = state.displayFormat,
+              canStartPlayback = canStartPlayback,
+              onStartFromBlock = onStartPlaybackFromBlock,
+              activeBlockId = activeBlockId,
+              followActive = followActive,
             )
           }
         }
@@ -407,6 +477,9 @@ internal fun BookLoadedContent(
           state = state,
           onReextractClick = onReextractClick,
           onDismissError = onDismissError,
+          onStartFromItem = if (canStartPlayback) onStartPlaybackFromItem else null,
+          activeItemOrder = activeItemOrder,
+          followActive = followActive,
           modifier = Modifier
             .weight(1f)
             .fillMaxWidth(),
@@ -652,4 +725,24 @@ internal fun HighlightedSearchResultText(
     ),
     color = textColor,
   )
+}
+
+@Composable
+private fun KeepScreenOn(enabled: Boolean) {
+  val context = LocalContext.current
+  DisposableEffect(enabled) {
+    val activity = context.findActivity()
+    if (enabled && activity != null) {
+      activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    onDispose {
+      activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
 }

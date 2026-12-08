@@ -6,6 +6,7 @@ import android.util.Log
 import com.ketabkhan.app.data.model.ModelCheckpointResolver
 import com.ketabkhan.app.data.model.ModelManifest
 import com.ketabkhan.app.data.model.TtsModelRepository
+import com.ketabkhan.app.domain.text.PersianSpeechNormalizer
 import com.ketabkhan.app.domain.tts.TTS_CHANNEL_COUNT_MONO
 import com.ketabkhan.app.domain.tts.TTS_SAMPLE_RATE_HZ
 import com.ketabkhan.app.domain.tts.TtsAudioChunk
@@ -230,7 +231,8 @@ class PhononTtsEngine(
     publishDiagnostics()
 
     val trimmed = sentence.trim()
-    if (trimmed.isEmpty()) {
+    val spokenText = PersianSpeechNormalizer.normalize(trimmed)
+    if (spokenText.isEmpty()) {
       send(TtsSynthesisEvent.Completed)
       return@channelFlow
     }
@@ -256,7 +258,7 @@ class PhononTtsEngine(
 
     var anyAudioEmitted = false
     try {
-      val result = binding.pttsSpeak(handle, trimmed) { floatChunk ->
+      val result = binding.pttsSpeak(handle, spokenText) { floatChunk ->
         if (isCancelled.get()) {
           return@pttsSpeak false
         }

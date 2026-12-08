@@ -1150,7 +1150,7 @@ following permanent build, FFI, runtime, and hygiene rules:
 
 1. **Upstream Source Pinning:** The native Phonon C FFI library (`ptts-ffi`) MUST be
    pinned cleanly in CI to `gradium-ai/xn-ptts`, release tag `v0.8.1`, commit SHA
-   `eaf53672e2cedd2b5f8626dae9c426adc44cdc58`. Any upstream bump MUST update the pinned
+   `c59d579471b6fb5d90bff307ed109b55b6e2c294`. Any upstream bump MUST update the pinned
    tag and SHA together in `.github/workflows/android-release.yml` and re-verify the
    C ABI struct/callback layout in `PhononNativeBinding.kt`.
 2. **CI-Only Native Compilation & Zero Committed Binaries:** Prebuilt `.so` libraries
@@ -1227,5 +1227,136 @@ and testing invariants:
    Diagnostics MUST surface only live resolved relative checkpoint path, voice
    count, declared engine languages, and genuine post-synthesis measurements
    without leaking private paths or tokens.
+
+---
+
+## 31. نرمال‌سازی گفتاری فارسی فقط در مرز سنتز (فاز ۱۴)
+Per section 0.5, Phase 14 establishes the following permanent runtime speech-text
+boundary rules:
+
+1. **Synthesis-Boundary Spoken Form (`PersianSpeechNormalizer`):** Because the
+   Phonon runtime loads Persian checkpoints with language code `"none"` and has
+   no upstream Persian G2P/phonemizer, every text sent to `ptts_speak` MUST pass
+   through the pure, deterministic `PersianSpeechNormalizer` in Kotlin so that:
+   - digits (Persian/Arabic/Latin), decimals (`٫`/`.`), percentages (`٪`/`%`),
+     negatives (`-`), ordinals (`م`/`مین`), and slash-separated dates/fractions
+     (`/`) are expanded to spoken Persian words;
+   - punctuation, enclosures (`«»`, `()`, `[]`, `{}`, commas, semicolons, dots,
+     dashes, etc.), tatweel, diacritics, ZWNJ (`U+200C`), zero-width chars, and
+     bidi isolates are converted to spaces or removed so only spoken Persian
+     letters (plus untouched Latin words) and single full spaces reach native
+     inference;
+   - hamza forms (`أ/إ/ٱ → ا`, `ؤ → و`, `ئ → ی`, standalone `ء` removed) and
+     `هٔ`/`ۀ → هی` are normalized deterministically and idempotently;
+   - sentences normalizing to an empty string MUST take the existing empty-sentence
+     fast path (`TtsSynthesisEvent.Completed` with zero native calls).
+2. **Strict Separation From Display Text & Extraction Cache:** `PersianSpeechNormalizer`
+   MUST run ONLY at the TTS synthesis boundary inside `PhononTtsEngine.synthesizeSentence`.
+   Visible reader text, PDF extraction/cleaning pipelines, `BookRepository`,
+   `ReadingPlanBuilder`/`ReadingItem.spokenText`, and UI sample text MUST NEVER
+   be altered, and `CURRENT_EXTRACTION_SCHEMA_VERSION` MUST NOT be bumped.
+3. **Mandatory Unit & Boundary Tests:** Pure JVM unit tests for all spoken-form
+   conversions (including idempotence and punctuation-only empty output) and
+   Robolectric boundary tests verifying `ptts_speak` receives normalized spoken
+   text are mandatory before release.
+
+---
+
+## 32. شیت نمایش و بازهٔ سطح کتاب (فاز ۱۵)
+Per section 0.5, Phase 15 establishes the following permanent book reader layout
+and modal sheet interaction rules:
+
+1. **Maximum Reading Canvas on Main Book Screen:** The primary book reader screen
+   (`BookLoadedContent`) MUST dedicate maximum vertical space to reading content
+   directly below the `TopAppBar`, with ZERO inline segmented control bars (`BookTopControlsBar`
+   MUST NOT render directly in `BookLoadedContent`).
+2. **Book-Level Display & Range Sheet:** Controls for `viewMode` (`FULL_PAGES` /
+   `SELECTED_RANGE`), `displayFormat` (`STRUCTURED` / `PLAIN`), `textSource`
+   (`CLEANED` / `RAW`), and opening the page range picker MUST live inside
+   `BookDisplaySettingsSheet` behind a dedicated `TopAppBar` action icon
+   (`book_display_settings_button`, positioned before `reading_settings_button`),
+   applying changes immediately without draft buffering or extra persistence.
+3. **Segmented Layout Invariants Inside Sheet:** `BookTopControlsBar` inside
+   `BookDisplaySettingsSheet` MUST continue obeying all Section 25 rules (equal-weight
+   rows, single-line ellipsized labels, `>= 48dp` touch targets, unchanged `testTag`s,
+   and `BookControlBarLayoutRobolectricTest` green without modification).
+4. **Non-Nested Modal Sheet Handoff:** Clicking `open_range_picker_button` inside
+   `BookDisplaySettingsSheet` MUST dismiss `BookDisplaySettingsSheet` before
+   opening `RangePickerSheet` (`showDisplaySettings = false` then
+   `showRangePicker = true`); two `ModalBottomSheet` dialogs MUST NEVER stack on
+   top of one another.
+
+---
+
+## 33. انتخاب نقطهٔ شروع پخش (فاز ۱۶)
+Per section 0.5, Phase 16 establishes the following permanent playback start-point
+architecture and UI invariants:
+
+1. **Controller `startIndex` Support:** `ReadingPlaybackController.startPlayback(plan, startIndex)`
+   MUST support non-zero starting indices and synthesize items strictly from
+   `startIndex` onward without synthesizing earlier items.
+2. **Reading Plan & Block-Level Entry Points:** Every `ReadingPlanItemCard` (`start_from_item_${item.order}`)
+   and every readable block in structured cleaned mode (`PAGE_TITLE`, `SUBTITLE`,
+   `BODY_PARAGRAPH`, `CENTERED_SHORT_LINE`, `TOC_ENTRY`, `FOOTNOTE` via
+   `start_from_block_${block.id}` when `TtsAvailability.Ready`) exposes a play
+   entry point that invokes `BookViewModel` and opens `ReadingPlaybackSheet`;
+   non-readable/metadata blocks (`HEADER`, `FOOTER`, `PAGE_NUMBER`,
+   `REFERENCE_MARK`, `EMPTY`) NEVER receive start buttons.
+3. **Continuation Plan Without Range/View Mutation:** `startPlaybackFromBlock(blockId, pageNumber)`
+   MUST build a continuation `ReadingPlan` on `Dispatchers.Default` from `pageNumber`
+   through the last page of the book using current `readingSettings`, matching
+   `sourceBlockId == blockId` or `sourceBlockId.startsWith("${blockId}_")`, and
+   MUST NEVER mutate `rangeStart`, `rangeEnd`, `viewMode`, `displayFormat`, or
+   `textSource`.
+4. **Skipped-Block Fallback:** If the chosen block is skipped by current reading
+   settings, playback falls back to the first readable `ReadingItem` on that same
+   page (or index `0` if none exists on that page).
+5. **Single Source of Truth for Progress Counter (`activePlaybackPlan`):**
+   `BookViewModel.activePlaybackPlan` tracks the plan currently playing and serves
+   as the primary source for `ReadingPlaybackSheet`'s counter and controls; stopping
+   playback via `stopReadingPlayback()` clears `activePlaybackPlan` back to `null`.
+6. **Mandatory Unit & Robolectric Verification:** Controller `startIndex` unit tests
+   and Robolectric start-from-item / start-from-block / fallback / stop cleanup
+   tests are mandatory.
+
+---
+
+## 34. هم‌نمایشی خوانش و نوار پخش جمع‌وجور (فاز ۱۷)
+Per section 0.5, Phase 17 establishes the following permanent follow-along reading,
+compact mini-player, and viewport synchronization rules:
+
+1. **Compact Mini-Player Surface (`PlaybackMiniBar`):** Whenever `playbackState` is not
+   `Idle`, `PlaybackMiniBar` replaces `TtsActionFooter` in the reader's `bottomBar`
+   with compact height (~74–80dp + `navigationBarsPadding()`), determinate progress bar
+   (`mini_progress_bar`), state-aware play/pause (`mini_play_pause_button`), stop/close
+   (`mini_stop_button`, switching to `Close` icon in `Completed`), expand action
+   (`mini_expand_button` to open `ReadingPlaybackSheet`), and two-line Persian status/detail
+   (`mini_progress_text`). When `Idle`, `TtsActionFooter` is restored with zero tag regressions.
+2. **Deterministic Active Block Extraction (`resolveActiveBlockId`):** The active block ID
+   MUST be derived from `currentItem.sourceBlockId` by stripping `_toc_announce` or trailing
+   `_s\d+` / `_fn\d+` suffixes. Follow-along highlight and auto-scroll are strictly disabled
+   when `activePlaybackPlan == null`, `currentItem.sourceBlockId == "sample_test"`, or the
+   state is `Idle`, `LoadingModel`, `Completed`, or `Error`.
+3. **Full-Pages Follow-Along & Non-Disruptive Highlight:** In `FULL_PAGES` structured mode,
+   the matching active block is wrapped in a highlight `Surface` (`testTag = "active_reading_block"`)
+   with `primaryContainer` @ 0.30f alpha, `primary` @ 0.50f border, and `FontWeight.Bold`
+   body/subtitle/footnote text while preserving existing child tags (`block_*`, `start_from_block_*`).
+   `BringIntoViewRequester` provides fine block alignment and `LaunchedEffect(activePageNumber)`
+   ensures coarse page scrolling even in `PLAIN` or `RAW` display formats.
+4. **Selected-Range Follow-Along & Active Item Badge:** In `SELECTED_RANGE` mode, the active
+   `ReadingPlanItemCard` is highlighted (`primaryContainer` @ 0.55f alpha, border, `FontWeight.Bold`),
+   displays a dedicated `active_reading_item_badge` ("در حال خواندن"), brings the item into
+   view via `BringIntoViewRequester`, and auto-scrolls `range_preview_list` via
+   `animateScrollToItem(headerItemCount + idx)` without breaking `reading_item_*` or
+   `start_from_item_*` semantics.
+5. **Sheet Auto-Dismiss & Centralized `KeepScreenOn`:** Starting playback via "شروع خواندن بازه"
+   in `ReadingPlaybackSheet` or via `start_from_block_*` / `start_from_item_*` buttons MUST NOT
+   leave the full playback sheet open on top of the reader. `KeepScreenOn` is centralized in
+   `BookScreen` tied to active audio states (`Playing`, `Synthesizing`) without requesting any
+   dangerous system permissions.
+6. **Mandatory Interactive Robolectric Tests:** Comprehensive tests in
+   `BookFollowAlongRobolectricTest` verifying `PlaybackMiniBar` presentation, pause/resume,
+   stop cleanup, sample-test exclusion, range item badge, and full-page multi-page auto-scroll
+   are mandatory before release.
 
 
