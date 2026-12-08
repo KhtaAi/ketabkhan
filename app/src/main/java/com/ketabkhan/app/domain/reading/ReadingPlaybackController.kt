@@ -3,7 +3,6 @@ package com.ketabkhan.app.domain.reading
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.SystemClock
 import com.ketabkhan.app.data.tts.`native`.PhononTtsEngine
 import com.ketabkhan.app.domain.tts.TTS_CHANNEL_COUNT_MONO
 import com.ketabkhan.app.domain.tts.TTS_SAMPLE_RATE_HZ
@@ -357,8 +356,9 @@ class ReadingPlaybackController(
   }
 
   /**
-   * Synthesizes and plays a single test sentence, recording model load time,
-   * TTFA (time to first audio), and real-time factor (RTF).
+   * Synthesizes and plays a single test sentence, recording real model load time,
+   * TTFA (time to first audio buffer), and real-time speed multiplier ONLY if
+   * synthesis completes successfully with actual audio frames.
    */
   fun testSampleSentence(
     sentence: String = "کتابخوان، برنامهٔ متن‌باز فارسی برای خواندن کتاب‌های متنی و پی‌دی‌اف.",
@@ -369,8 +369,10 @@ class ReadingPlaybackController(
 
     val job = scope.launch(dispatcher) {
       try {
+        val prepStartNs = System.nanoTime()
         val availability = ttsEngine.checkAvailability()
         if (availability is TtsAvailability.Unavailable) {
+          _testMetrics.value = null
           _state.value = PlaybackState.Error(availability.reason)
           return@launch
         }
@@ -379,7 +381,6 @@ class ReadingPlaybackController(
           ttsEngine.selectVoice(voiceId)
         }
 
-        val startLoad = safeElapsedRealtimeMillis()
         _state.value = PlaybackState.LoadingModel("در حال آماده‌سازی آزمایش یک جمله...")
         audioSink.open()
 
@@ -401,14 +402,17 @@ class ReadingPlaybackController(
         )
 
         var totalSamplesDelivered = 0L
-        var firstAudioElapsed: Double? = null
-        val startSynthesis = safeElapsedRealtimeMillis()
+        var firstAudioTtfaMs: Double? = null
+        var failedMessage: String? = null
+        var wasCancelled = false
+        var wasCompleted = false
+        val synthesisStartNs = System.nanoTime()
 
         ttsEngine.synthesizeSentence(sentence).collect { event ->
           when (event) {
             is TtsSynthesisEvent.AudioChunk -> {
-              if (firstAudioElapsed == null) {
-                firstAudioElapsed = (safeElapsedRealtimeMillis() - startSynthesis).toDouble()
+              if (firstAudioTtfaMs == null && event.chunk.pcm16Mono.isNotEmpty()) {
+                firstAudioTtfaMs = ((System.nanoTime() - synthesisStartNs).coerceAtLeast(1L)) / 1_000_000.0
               }
               _state.value = PlaybackState.Playing(
                 currentItem = sampleItem,
@@ -422,46 +426,69 @@ class ReadingPlaybackController(
             }
 
             is TtsSynthesisEvent.Failed -> {
-              _state.value = PlaybackState.Error(event.message)
+              failedMessage = event.message
+            }
+
+            is TtsSynthesisEvent.Cancelled -> {
+              wasCancelled = true
+            }
+
+            is TtsSynthesisEvent.Completed -> {
+              wasCompleted = true
             }
 
             else -> Unit
           }
         }
 
-        val totalTimeMs = (safeElapsedRealtimeMillis() - startSynthesis).toDouble()
-        val audioDurationMs = if (totalSamplesDelivered > 0L) {
-          (totalSamplesDelivered.toDouble() / TTS_SAMPLE_RATE_HZ.toDouble()) * 1000.0
-        } else {
-          0.0
+        if (wasCancelled) {
+          _testMetrics.value = null
+          _state.value = PlaybackState.Idle
+          return@launch
         }
 
+        if (failedMessage != null) {
+          _testMetrics.value = null
+          _state.value = PlaybackState.Error(failedMessage!!)
+          return@launch
+        }
+
+        if (!wasCompleted || totalSamplesDelivered <= 0L || firstAudioTtfaMs == null) {
+          _testMetrics.value = null
+          _state.value = PlaybackState.Error("سنتز صوتی کامل نشد یا هیچ بافر صوتی تولید نکرد.")
+          return@launch
+        }
+
+        val totalSynthesisMs = ((System.nanoTime() - synthesisStartNs).coerceAtLeast(1L)) / 1_000_000.0
+        val audioDurationMs = (totalSamplesDelivered.toDouble() / TTS_SAMPLE_RATE_HZ.toDouble()) * 1000.0
+        val ttfaMs = firstAudioTtfaMs!!
+        val rtf = totalSynthesisMs / audioDurationMs
+        val speedMultiplier = audioDurationMs / totalSynthesisMs
+
         val phononEngine = ttsEngine as? PhononTtsEngine
-        val bench = phononEngine?.lastBenchmarkResult
-        val modelLoadTime = phononEngine?.modelLoadTimeMs ?: (startSynthesis - startLoad).coerceAtLeast(0L)
+        val measuredPrepMs = ((synthesisStartNs - prepStartNs) / 1_000_000L).coerceAtLeast(0L)
+        val modelLoadTimeMs = phononEngine?.modelLoadTimeMs ?: measuredPrepMs
 
-        val ttfa = bench?.ttfaMs ?: (firstAudioElapsed ?: totalTimeMs)
-        val finalTotalMs = if (bench != null && bench.totalMs > 0.0) bench.totalMs else totalTimeMs
-        val finalAudioMs = if (bench != null && bench.audioDurationMs > 0.0) bench.audioDurationMs else audioDurationMs
-        val rtf = if (finalAudioMs > 0.0) finalTotalMs / finalAudioMs else 0.0
-        val speed = if (finalTotalMs > 0.0 && finalAudioMs > 0.0) finalAudioMs / finalTotalMs else 1.0
-
-        val activeVoice = ttsEngine.selectedVoice.value?.displayName ?: "پیش‌فرض"
+        val activeVoice = ttsEngine.selectedVoice.value?.let { voice ->
+          voice.displayName.ifBlank { voice.id }
+        } ?: "نامشخص"
 
         _testMetrics.value = SingleSentenceTestMetrics(
-          modelLoadTimeMs = modelLoadTime,
-          ttfaMs = ttfa,
-          totalSynthesisMs = finalTotalMs,
-          audioDurationMs = finalAudioMs,
-          speedMultiplier = speed,
+          modelLoadTimeMs = modelLoadTimeMs,
+          ttfaMs = ttfaMs,
+          totalSynthesisMs = totalSynthesisMs,
+          audioDurationMs = audioDurationMs,
+          speedMultiplier = speedMultiplier,
           realTimeFactor = rtf,
           voiceName = activeVoice,
         )
 
         _state.value = PlaybackState.Completed(1)
       } catch (_: CancellationException) {
+        _testMetrics.value = null
         _state.value = PlaybackState.Idle
       } catch (t: Throwable) {
+        _testMetrics.value = null
         _state.value = PlaybackState.Error(t.message ?: "خطا در آزمایش جمله")
       } finally {
         audioSink.flush()
@@ -478,14 +505,6 @@ class ReadingPlaybackController(
   private suspend fun checkPaused() {
     if (isPaused.get()) {
       pauseSignal.await()
-    }
-  }
-
-  private fun safeElapsedRealtimeMillis(): Long {
-    return try {
-      SystemClock.elapsedRealtime()
-    } catch (_: Throwable) {
-      System.currentTimeMillis()
     }
   }
 

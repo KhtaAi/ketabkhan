@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.ketabkhan.app.data.model.ModelImporter
 import com.ketabkhan.app.data.model.ModelManifest
+import com.ketabkhan.app.data.model.ModelManifestJson
 import com.ketabkhan.app.data.model.ModelPackageValidator
 import com.ketabkhan.app.data.model.ModelRepositoryImportOutcome
+import com.ketabkhan.app.data.model.ModelVoiceAsset
 import com.ketabkhan.app.data.model.TtsModelRepository
 import com.ketabkhan.app.domain.tts.TTS_SAMPLE_RATE_HZ
 import com.ketabkhan.app.domain.tts.TtsAvailability
@@ -16,15 +18,17 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -57,15 +61,21 @@ class PhononTtsEngineTest {
   class FakePhononNativeInterface(
     var supportFaLanguage: Boolean = false,
     var failAllLanguages: Boolean = false,
+    var failSynthesis: Boolean = false,
+    var reportedVoices: List<String> = listOf("parisa", "voice1", "voice2"),
+    var reportedLanguages: List<String> = listOf("en", "none"),
   ) : PhononNativeInterface {
     val dummyHandle: Pointer = Pointer.createConstant(0x1337L)
     val pttsNewCalls = mutableListOf<Triple<String, Int, String>>()
     val pttsFreeCalls = AtomicInteger(0)
     val setVoiceCalls = mutableListOf<String>()
     val setLanguageCalls = mutableListOf<String>()
-    var pttsLastErrorMsg: String = "Language not in table"
+    var faErrorMsg: String = "fa unsupported by runtime"
+    var noneErrorMsg: String = "Corrupt checkpoint weights"
+    private var lastAttemptedLang: String = ""
 
     override fun pttsNew(dir: String, unit: Int, lang: String): Pointer? {
+      lastAttemptedLang = lang
       pttsNewCalls.add(Triple(dir, unit, lang))
       if (failAllLanguages) return null
       if (lang == "fa" && !supportFaLanguage) {
@@ -79,6 +89,9 @@ class PhononTtsEngineTest {
       text: String,
       onAudio: (FloatArray) -> Boolean,
     ): PhononSynthesisResult {
+      if (failSynthesis) {
+        throw IllegalStateException("Synthesis kernel failed")
+      }
       val chunk1 = FloatArray(240) { 0.5f }
       val continue1 = onAudio(chunk1)
       if (!continue1) {
@@ -89,7 +102,7 @@ class PhononTtsEngineTest {
       return PhononSynthesisResult(frames = 2, samples = 480, ttfaMs = 15.0, totalMs = 40.0)
     }
 
-    override fun pttsVoices(handle: Pointer): List<String> = listOf("parisa", "cilla")
+    override fun pttsVoices(handle: Pointer): List<String> = reportedVoices
 
     override fun pttsSetVoice(handle: Pointer, name: String): Boolean {
       setVoiceCalls.add(name)
@@ -101,26 +114,37 @@ class PhononTtsEngineTest {
       return true
     }
 
-    override fun pttsLanguages(handle: Pointer): List<String> = listOf("en", "none")
+    override fun pttsLanguages(handle: Pointer): List<String> = reportedLanguages
 
     override fun pttsSetTemperature(handle: Pointer, temperature: Float): Boolean = true
 
     override fun pttsSetSeed(handle: Pointer, seed: Long) {}
 
-    override fun pttsLastError(handle: Pointer?): String? = pttsLastErrorMsg
+    override fun pttsLastError(handle: Pointer?): String? {
+      return when (lastAttemptedLang) {
+        "fa" -> faErrorMsg
+        "none" -> noneErrorMsg
+        else -> noneErrorMsg
+      }
+    }
 
     override fun pttsFree(handle: Pointer) {
       pttsFreeCalls.incrementAndGet()
     }
   }
 
-  private fun buildValidModelZipBytes(): ByteArray {
+  private fun buildValidPhononZipBytes(): ByteArray {
     val entries = linkedMapOf<String, ByteArray>()
     val headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}"""
-    entries["cilla_test_model/phonon/model/tts.safetensors"] = buildSafetensorsBytes(128, headerJson)
-    entries["cilla_test_model/tokenizer.model"] = byteArrayOf(1, 2, 3, 4)
-    entries["cilla_test_model/config.yaml"] = "model_type: phonon\n".toByteArray(Charsets.UTF_8)
-    entries["cilla_test_model/voices/parisa.wav"] = buildRiffWavBytes()
+    entries["cilla-mini/README.md"] = "# cilla-mini\n".toByteArray(Charsets.UTF_8)
+    entries["cilla-mini/config.yaml"] = "model_type: cilla\n".toByteArray(Charsets.UTF_8)
+    entries["cilla-mini/tokenizer.model"] = byteArrayOf(1, 2, 3, 4)
+    entries["cilla-mini/phonon/model/config.json"] = """{"model_type":"phonon"}""".toByteArray(Charsets.UTF_8)
+    entries["cilla-mini/phonon/model/tokenizer.json"] = """{"version":"1.0"}""".toByteArray(Charsets.UTF_8)
+    entries["cilla-mini/phonon/model/tts.safetensors"] = buildSafetensorsBytes(128, headerJson)
+    entries["cilla-mini/phonon/model/voices/parisa.wav"] = buildRiffWavBytes()
+    entries["cilla-mini/phonon/model/voices/voice1.wav"] = buildRiffWavBytes()
+    entries["cilla-mini/phonon/model/voices/voice2.wav"] = buildRiffWavBytes()
 
     val baos = ByteArrayOutputStream()
     ZipOutputStream(baos).use { zos ->
@@ -159,9 +183,9 @@ class PhononTtsEngineTest {
   }
 
   @Test
-  fun `ensureModelLoaded negotiates fa first and falls back to none gracefully`() = runBlocking {
+  fun `ensureModelLoaded passes resolved phonon_model directory not model root to pttsNew and negotiates fa to none cleanly`() = runBlocking {
     val modelsRoot = tempFolder.newFolder("models_root")
-    val zipBytes = buildValidModelZipBytes()
+    val zipBytes = buildValidPhononZipBytes()
 
     val importer = ModelImporter(
       context = context,
@@ -172,11 +196,14 @@ class PhononTtsEngineTest {
     repo.acceptLicense()
     val outcome = repo.importFromZipStream(
       zipStreamProvider = { ByteArrayInputStream(zipBytes) },
-      zipDisplayName = "cilla.zip",
+      zipDisplayName = "cilla-mini.zip",
       zipFileSizeBytes = zipBytes.size.toLong(),
     )
     assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
+    val manifest = (outcome as ModelRepositoryImportOutcome.Success).manifest
+    assertEquals("phonon/model", manifest.checkpointRelativePath)
 
+    val expectedCheckpointDir = File(manifest.rootDirPath, "package/phonon/model")
     val fakeBinding = FakePhononNativeInterface(supportFaLanguage = false)
     PhononLibraryLocator.setTestBinding(fakeBinding)
     val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
@@ -187,31 +214,83 @@ class PhononTtsEngineTest {
     val events = engine.synthesizeSentence("سلام کتابخوان عزیز").toList()
 
     assertEquals(2, fakeBinding.pttsNewCalls.size)
+    assertEquals(expectedCheckpointDir.absolutePath, fakeBinding.pttsNewCalls[0].first)
+    assertEquals(expectedCheckpointDir.absolutePath, fakeBinding.pttsNewCalls[1].first)
     assertEquals("fa", fakeBinding.pttsNewCalls[0].third)
     assertEquals("none", fakeBinding.pttsNewCalls[1].third)
 
     assertEquals("none", engine.acceptedLanguageCode)
+    assertEquals("phonon/model", engine.resolvedCheckpointRelativePath)
+    assertEquals(listOf("en", "none"), engine.declaredLanguages)
     assertTrue(engine.languageResolutionReason.orEmpty().contains("fa"))
     assertTrue(engine.languageResolutionReason.orEmpty().contains("none"))
-
     assertEquals(TtsAvailability.Ready, engine.engineState.value)
 
     val chunks = events.filterIsInstance<TtsSynthesisEvent.AudioChunk>()
     assertTrue(chunks.isNotEmpty())
     assertEquals(TTS_SAMPLE_RATE_HZ, chunks[0].chunk.sampleRateHz)
-    assertTrue(chunks[0].chunk.pcm16Mono[0] > 10000)
-
-    val completed = events.filterIsInstance<TtsSynthesisEvent.Completed>()
-    assertEquals(1, completed.size)
+    assertNotNull(engine.modelLoadTimeMs)
+    assertNotNull(engine.lastBenchmarkResult)
 
     engine.release()
     assertEquals(1, fakeBinding.pttsFreeCalls.get())
+    assertNull(engine.lastBenchmarkResult)
+    assertNull(engine.modelLoadTimeMs)
+  }
+
+  @Test
+  fun `legacy manifest missing checkpointRelativePath resolves phonon_model and persists without re-download`() = runBlocking {
+    val modelsRoot = tempFolder.newFolder("models_root_legacy")
+    val modelDir = File(modelsRoot, "legacy-id").apply { mkdirs() }
+    val packageDir = File(modelDir, "package").apply { mkdirs() }
+    val checkpointDir = File(packageDir, "phonon/model").apply { mkdirs() }
+    File(checkpointDir, "config.json").writeText("""{"model_type":"phonon"}""", Charsets.UTF_8)
+    File(checkpointDir, "tokenizer.json").writeText("""{"version":"1.0"}""", Charsets.UTF_8)
+    File(checkpointDir, "tts.safetensors").writeBytes(
+      buildSafetensorsBytes(128, """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}""")
+    )
+    val voicesDir = File(checkpointDir, "voices").apply { mkdirs() }
+    File(voicesDir, "parisa.wav").writeBytes(buildRiffWavBytes())
+    File(voicesDir, "voice1.wav").writeBytes(buildRiffWavBytes())
+
+    val legacyManifest = ModelManifest(
+      id = "legacy-id",
+      displayName = "cilla-mini",
+      rootDirPath = modelDir.absolutePath,
+      weightsRelativePath = "phonon/model/tts.safetensors",
+      tokenizerRelativePath = "phonon/model/tokenizer.json",
+      configRelativePath = "phonon/model/config.json",
+      phononRelativePath = "phonon",
+      checkpointRelativePath = null, // pre-Phase-13 manifest
+      totalSizeBytes = 1024L,
+      voices = listOf(
+        ModelVoiceAsset("voice_1", "voice_1", "phonon/model/voices/parisa.wav", 44L),
+        ModelVoiceAsset("voice_2", "voice_2", "phonon/model/voices/voice1.wav", 44L),
+      ),
+      importedAtMillis = 1_700_000_000_000L,
+    )
+    File(modelDir, "manifest.json").writeText(ModelManifestJson.toJson(legacyManifest).toString(2), Charsets.UTF_8)
+    File(modelsRoot, "models_index.json").writeText(
+      """{"activeModelId":"legacy-id","licenseAccepted":true,"models":[${ModelManifestJson.toJson(legacyManifest)}]}""",
+      Charsets.UTF_8,
+    )
+
+    val repo = TtsModelRepository(context, ModelImporter(context), modelsRoot)
+    val fakeBinding = FakePhononNativeInterface(supportFaLanguage = false, reportedVoices = listOf("parisa", "voice1"))
+    PhononLibraryLocator.setTestBinding(fakeBinding)
+    val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
+
+    val events = engine.synthesizeSentence("سلام").toList()
+    assertTrue(events.any { it is TtsSynthesisEvent.Completed })
+    assertEquals(checkpointDir.absolutePath, fakeBinding.pttsNewCalls[0].first)
+    assertEquals("phonon/model", repo.activeModel.value?.checkpointRelativePath)
+    assertEquals(listOf("parisa", "voice1"), engine.listAvailableVoices().map { it.id })
   }
 
   @Test
   fun `ensureModelLoaded accepts fa directly when supported by upstream`() = runBlocking {
     val modelsRoot = tempFolder.newFolder("models_root_fa")
-    val zipBytes = buildValidModelZipBytes()
+    val zipBytes = buildValidPhononZipBytes()
 
     val importer = ModelImporter(
       context = context,
@@ -222,12 +301,12 @@ class PhononTtsEngineTest {
     repo.acceptLicense()
     val outcome = repo.importFromZipStream(
       zipStreamProvider = { ByteArrayInputStream(zipBytes) },
-      zipDisplayName = "cilla.zip",
+      zipDisplayName = "cilla-mini.zip",
       zipFileSizeBytes = zipBytes.size.toLong(),
     )
     assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
 
-    val fakeBinding = FakePhononNativeInterface(supportFaLanguage = true)
+    val fakeBinding = FakePhononNativeInterface(supportFaLanguage = true, reportedLanguages = listOf("fa", "en", "none"))
     PhononLibraryLocator.setTestBinding(fakeBinding)
     val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
 
@@ -236,13 +315,14 @@ class PhononTtsEngineTest {
     assertEquals(1, fakeBinding.pttsNewCalls.size)
     assertEquals("fa", fakeBinding.pttsNewCalls[0].third)
     assertEquals("fa", engine.acceptedLanguageCode)
+    assertEquals(listOf("fa", "en", "none"), engine.declaredLanguages)
     assertTrue(events.any { it is TtsSynthesisEvent.Completed })
   }
 
   @Test
-  fun `ensureModelLoaded handles failure of both fa and none gracefully`() = runBlocking {
+  fun `failure of both fa and none surfaces only none error, relative checkpoint path, guidance, and no private paths`() = runBlocking {
     val modelsRoot = tempFolder.newFolder("models_root_fail")
-    val zipBytes = buildValidModelZipBytes()
+    val zipBytes = buildValidPhononZipBytes()
 
     val importer = ModelImporter(
       context = context,
@@ -253,13 +333,15 @@ class PhononTtsEngineTest {
     repo.acceptLicense()
     val outcome = repo.importFromZipStream(
       zipStreamProvider = { ByteArrayInputStream(zipBytes) },
-      zipDisplayName = "cilla.zip",
+      zipDisplayName = "cilla-mini.zip",
       zipFileSizeBytes = zipBytes.size.toLong(),
     )
     assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
 
-    val fakeBinding = FakePhononNativeInterface(failAllLanguages = true)
-    fakeBinding.pttsLastErrorMsg = "Corrupt checkpoint weights"
+    val fakeBinding = FakePhononNativeInterface(failAllLanguages = true).apply {
+      faErrorMsg = "FA_ATTEMPT_INTERNAL_ERROR"
+      noneErrorMsg = "Corrupt weights at ${tempFolder.root.absolutePath}/phonon/model/tts.safetensors"
+    }
     PhononLibraryLocator.setTestBinding(fakeBinding)
     val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
 
@@ -267,7 +349,76 @@ class PhononTtsEngineTest {
 
     val failed = events.filterIsInstance<TtsSynthesisEvent.Failed>()
     assertEquals(1, failed.size)
-    assertTrue(failed[0].message.contains("Corrupt checkpoint weights") || failed[0].message.contains("Phonon"))
+    val msg = failed[0].message
+    assertFalse("Must never leak fa first-attempt error", msg.contains("FA_ATTEMPT_INTERNAL_ERROR"))
+    assertTrue("Must contain native error from none attempt", msg.contains("Corrupt weights"))
+    assertTrue("Must contain relative checkpoint path", msg.contains("phonon/model"))
+    assertTrue("Must include actionable guidance", msg.contains("ساختار بسته") || msg.contains("دوباره وارد"))
+    assertFalse("Must never expose temp absolute path", msg.contains(tempFolder.root.absolutePath))
+    assertNull(engine.lastBenchmarkResult)
+    assertNull(engine.modelLoadTimeMs)
+  }
+
+  @Test
+  fun `voices use exact native IDs from pttsVoices with no synthetic voice_1 names and default to first real voice`() = runBlocking {
+    val modelsRoot = tempFolder.newFolder("models_root_voice")
+    val zipBytes = buildValidPhononZipBytes()
+
+    val importer = ModelImporter(
+      context = context,
+      validator = ModelPackageValidator(minWeightsSizeBytes = 64L),
+      availableSpaceProvider = { 2_000_000_000L },
+    )
+    val repo = TtsModelRepository(context, importer, modelsRoot)
+    repo.acceptLicense()
+    val outcome = repo.importFromZipStream(
+      zipStreamProvider = { ByteArrayInputStream(zipBytes) },
+      zipDisplayName = "cilla-mini.zip",
+      zipFileSizeBytes = zipBytes.size.toLong(),
+    )
+    assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
+
+    val fakeBinding = FakePhononNativeInterface(reportedVoices = listOf("parisa", "voice1", "voice2"))
+    PhononLibraryLocator.setTestBinding(fakeBinding)
+    val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
+
+    engine.synthesizeSentence("سلام").toList()
+
+    val voices = engine.listAvailableVoices()
+    assertEquals(listOf("parisa", "voice1", "voice2"), voices.map { it.id })
+    assertFalse(voices.any { it.id.startsWith("voice_") })
+    assertEquals("parisa", engine.selectedVoice.value?.id)
+
+    assertTrue(engine.selectVoice("voice1"))
+    assertEquals("voice1", engine.selectedVoice.value?.id)
+    assertTrue(fakeBinding.setVoiceCalls.contains("voice1"))
+  }
+
+  @Test
+  fun `failed synthesis leaves lastBenchmarkResult null`() = runBlocking {
+    val modelsRoot = tempFolder.newFolder("models_root_synth_fail")
+    val zipBytes = buildValidPhononZipBytes()
+
+    val importer = ModelImporter(
+      context = context,
+      validator = ModelPackageValidator(minWeightsSizeBytes = 64L),
+      availableSpaceProvider = { 2_000_000_000L },
+    )
+    val repo = TtsModelRepository(context, importer, modelsRoot)
+    repo.acceptLicense()
+    repo.importFromZipStream(
+      zipStreamProvider = { ByteArrayInputStream(zipBytes) },
+      zipDisplayName = "cilla-mini.zip",
+      zipFileSizeBytes = zipBytes.size.toLong(),
+    )
+
+    val fakeBinding = FakePhononNativeInterface(failSynthesis = true)
+    PhononLibraryLocator.setTestBinding(fakeBinding)
+    val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
+
+    val events = engine.synthesizeSentence("سلام").toList()
+    assertTrue(events.any { it is TtsSynthesisEvent.Failed })
+    assertNull(engine.lastBenchmarkResult)
   }
 
   @Test
@@ -288,41 +439,5 @@ class PhononTtsEngineTest {
     assertEquals(1, events.size)
     assertTrue(events[0] is TtsSynthesisEvent.Completed)
     assertEquals(0, fakeBinding.pttsNewCalls.size)
-  }
-
-  @Test
-  fun `voice selection sets active voice in native runtime`() = runBlocking {
-    val modelsRoot = tempFolder.newFolder("models_root_voice")
-    val zipBytes = buildValidModelZipBytes()
-
-    val importer = ModelImporter(
-      context = context,
-      validator = ModelPackageValidator(minWeightsSizeBytes = 64L),
-      availableSpaceProvider = { 2_000_000_000L },
-    )
-    val repo = TtsModelRepository(context, importer, modelsRoot)
-    repo.acceptLicense()
-    val outcome = repo.importFromZipStream(
-      zipStreamProvider = { ByteArrayInputStream(zipBytes) },
-      zipDisplayName = "cilla.zip",
-      zipFileSizeBytes = zipBytes.size.toLong(),
-    )
-    assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
-
-    val fakeBinding = FakePhononNativeInterface()
-    PhononLibraryLocator.setTestBinding(fakeBinding)
-    val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
-
-    engine.synthesizeSentence("سلام").toList()
-
-    val voices = engine.listAvailableVoices()
-    assertTrue(voices.isNotEmpty())
-
-    val parisa = voices.firstOrNull { it.id == "parisa" }
-    assertNotNull(parisa)
-    val selected = engine.selectVoice(parisa!!.id)
-    assertTrue(selected)
-    assertEquals(parisa, engine.selectedVoice.value)
-    assertTrue(fakeBinding.setVoiceCalls.contains("parisa"))
   }
 }

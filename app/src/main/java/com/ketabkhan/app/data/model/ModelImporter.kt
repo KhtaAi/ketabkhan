@@ -431,9 +431,10 @@ class ModelImporter(
     }
     stagingDir.deleteRecursively()
 
-    val voices = valid.voiceFiles.mapIndexed { idx, voice ->
+    val voices = valid.voiceFiles.map { voice ->
+      val realId = voice.file.nameWithoutExtension.trim().ifEmpty { voice.file.name }
       ModelVoiceAsset(
-        id = "voice_${idx + 1}",
+        id = realId,
         displayName = voice.displayName,
         relativePath = voice.relativePath,
         fileSizeBytes = voice.sizeBytes,
@@ -451,6 +452,10 @@ class ModelImporter(
       displayName
     }
 
+    val resolvedCheckpointRelativePath =
+      (ModelCheckpointResolver.resolve(packageDestDir) as? ModelCheckpointResolver.ResolutionResult.Found)
+        ?.relativePath
+
     val manifest = ModelManifest(
       id = modelId,
       displayName = resolvedDisplayName,
@@ -459,6 +464,7 @@ class ModelImporter(
       tokenizerRelativePath = valid.tokenizerRelativePath,
       configRelativePath = valid.configRelativePath,
       phononRelativePath = valid.phononRelativePath,
+      checkpointRelativePath = resolvedCheckpointRelativePath,
       totalSizeBytes = valid.totalSizeBytes,
       voices = voices,
       importedAtMillis = System.currentTimeMillis(),

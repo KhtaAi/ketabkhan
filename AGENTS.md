@@ -771,7 +771,7 @@ ANY repository with zero edits:
 - Gradle execution: system gradle fallback (pinned 9.3.1)
 - Wrapper policy: forbidden due to web-IDE binary corruption (properties only, no jar)
 - Font pipeline: Vazirmatn via base64 TEXT + build-time decode
-- Last verified OTA update test: 0.1.9 -> 0.1.10, 2026-12-07, device: Samsung Galaxy S10, Android 12, arm64-v8a
+- Last verified OTA update test: 0.1.11 -> 0.1.13, 2026-12-08, device: Samsung SM-G973F, Android 12, arm64-v8a
 - Key rotation history: (empty — no leak, identity frozen)
 ```
 
@@ -1190,5 +1190,37 @@ following permanent build, FFI, runtime, and hygiene rules:
    offline using `PhononNativeInterface` doubles.
 8. **Canonical Upstream Pinning, Shared Kill-Switch & Single-Source Build Helpers:**
    پین بالادستی باید از ref معتبر استخراج شود، نه حدس دستی (در گام `v0.8.1` مقدار commit هدف پس از dereference تگ annotated برابر `c59d579471b6fb5d90bff307ed109b55b6e2c294` است)؛ هر گام بیلد نیتیو باید تابع کلید خاموش‌سازی مشترک (`BUILD_PHONON_NATIVE == 'true'`) باشد؛ و هر فایل حیاتی بیلد باید تنها یک نسخهٔ canonical با package سازگار داشته باشد (`buildSrc/src/main/java/com/ketabkhan/fontvalidation/VazirmatnFontValidator.java`).
+
+---
+
+## 30. Checkpoint Resolution, Zero-Re-Download Migration & Authentic Benchmarks (Phase 13)
+Per section 0.5, Phase 13 establishes the following permanent runtime, diagnostics,
+and testing invariants:
+
+1. **Structural Checkpoint Resolution (Never Pass Package Root):** The Phonon
+   native runtime MUST NEVER be passed the model package root directory blindly.
+   Checkpoint discovery MUST run structurally via `ModelCheckpointResolver`
+   checking for a directory containing all four required artifacts simultaneously
+   (JSON config, `.safetensors` weights, JSON tokenizer, and a voices subfolder
+   with at least one reference audio file) in the canonical order: `.` ->
+   `phonon/model` -> `phonon` -> `model` -> breadth-first search up to depth 3.
+2. **Import-Time & Load-Time Path Resolution (No Re-Download Required):** The
+   resolved relative checkpoint path MUST be persisted in `ModelManifest`
+   (`checkpointRelativePath`) and re-resolved/migrated automatically at engine load
+   time whenever missing from older manifests so already-downloaded models work
+   without re-downloading.
+3. **Clean Language Negotiation & Exact Voice IDs:** `ptts_new` MUST attempt `"fa"`
+   first and clear/consume any first-attempt native error before falling back to
+   `"none"`; first-attempt `"fa"` errors MUST never be surfaced to users. Voices
+   MUST use the exact string IDs reported by `ptts_voices` (`parisa`, `voice1`,
+   `voice2`, etc.) without generating synthetic IDs such as `voice_1`.
+4. **Zero Fabricated/Default Benchmark Numbers:** Mock, default, placeholder, or
+   simulated metrics for model load time, TTFA, RTF, or speed multiplier are
+   strictly forbidden. The «نتایج آزمایش صوتی» card MUST display
+   «هنوز اندازه‌گیری نشده است» unless an actual synthesis round completed with
+   real audio samples measured via wall-clock timers (`System.nanoTime()`), and
+   Diagnostics MUST surface only live resolved relative checkpoint path, voice
+   count, declared engine languages, and genuine post-synthesis measurements
+   without leaking private paths or tokens.
 
 

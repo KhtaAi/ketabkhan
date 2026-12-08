@@ -65,23 +65,32 @@ class TtsModelRepository(
     withContext(Dispatchers.IO) {
       mutex.withLock {
         val snapshot = readIndexLocked()
+        var anyManifestMigrated = false
         val verifiedModels = snapshot.models.mapNotNull { indexed ->
           val modelDir = File(indexed.rootDirPath)
           val perModelManifestFile = File(modelDir, MANIFEST_FILE_NAME)
           val packageDir = File(modelDir, "package")
           if (!modelDir.exists() || !packageDir.exists()) {
             null
-          } else if (perModelManifestFile.isFile) {
-            runCatching {
-              ModelManifestJson.fromJson(JSONObject(perModelManifestFile.readText(Charsets.UTF_8)))
-            }.getOrDefault(indexed)
           } else {
-            indexed
+            val loaded = if (perModelManifestFile.isFile) {
+              runCatching {
+                ModelManifestJson.fromJson(JSONObject(perModelManifestFile.readText(Charsets.UTF_8)))
+              }.getOrDefault(indexed)
+            } else {
+              indexed
+            }
+            val migrated = migrateManifestOnLoad(loaded, modelDir)
+            if (migrated != loaded) {
+              anyManifestMigrated = true
+              atomicWriteText(perModelManifestFile, ModelManifestJson.toJson(migrated).toString(2))
+            }
+            migrated
           }
         }.sortedByDescending { it.importedAtMillis }
 
         val resolvedActiveId = resolveActiveModelId(snapshot.activeModelId, verifiedModels)
-        if (verifiedModels.size != snapshot.models.size || resolvedActiveId != snapshot.activeModelId) {
+        if (anyManifestMigrated || verifiedModels.size != snapshot.models.size || resolvedActiveId != snapshot.activeModelId) {
           writeIndexLocked(
             ModelsIndexSnapshot(
               activeModelId = resolvedActiveId,
@@ -263,11 +272,46 @@ class TtsModelRepository(
     }
   }
 
+  suspend fun updateCheckpointRelativePath(modelId: String, checkpointRelativePath: String) {
+    withContext(Dispatchers.IO) {
+      mutex.withLock {
+        val snapshot = readIndexLocked()
+        val target = snapshot.models.firstOrNull { it.id == modelId } ?: return@withLock
+        if (target.checkpointRelativePath == checkpointRelativePath) return@withLock
+
+        val updatedTarget = target.copy(checkpointRelativePath = checkpointRelativePath)
+        val perModelManifestFile = File(target.rootDirPath, MANIFEST_FILE_NAME)
+        if (File(target.rootDirPath).exists()) {
+          atomicWriteText(perModelManifestFile, ModelManifestJson.toJson(updatedTarget).toString(2))
+        }
+
+        val updatedModels = snapshot.models.map { if (it.id == modelId) updatedTarget else it }
+          .sortedByDescending { it.importedAtMillis }
+        val resolvedActiveId = resolveActiveModelId(snapshot.activeModelId, updatedModels)
+
+        writeIndexLocked(
+          snapshot.copy(
+            activeModelId = resolvedActiveId,
+            models = updatedModels,
+          )
+        )
+        _models.value = updatedModels
+        _activeModelId.value = resolvedActiveId
+        _activeModel.value = updatedModels.firstOrNull { it.id == resolvedActiveId }
+      }
+    }
+  }
+
   private suspend fun persistImportedModel(result: ModelImportResult.Success): ModelRepositoryImportOutcome {
     return withContext(Dispatchers.IO) {
       mutex.withLock {
         val snapshot = readIndexLocked()
+        val packageRoot = ModelCheckpointResolver.resolvePackageRoot(result.modelDir)
+        val checkpointResolution = ModelCheckpointResolver.resolve(packageRoot)
+        val resolvedCheckpointRel = (checkpointResolution as? ModelCheckpointResolver.ResolutionResult.Found)?.relativePath
+
         val manifest = result.manifest.copy(
+          checkpointRelativePath = resolvedCheckpointRel ?: result.manifest.checkpointRelativePath,
           licenseAcceptedAtMillis = snapshot.licenseAcceptedAtMillis ?: licenseAcceptedAtMillis,
         )
         val perModelManifestFile = File(result.modelDir, MANIFEST_FILE_NAME)
@@ -293,6 +337,35 @@ class TtsModelRepository(
         ModelRepositoryImportOutcome.Success(manifest)
       }
     }
+  }
+
+  private fun migrateManifestOnLoad(manifest: ModelManifest, modelDir: File): ModelManifest {
+    var updated = manifest
+    if (updated.checkpointRelativePath.isNullOrBlank()) {
+      val packageRoot = ModelCheckpointResolver.resolvePackageRoot(modelDir)
+      val resolution = ModelCheckpointResolver.resolve(packageRoot)
+      if (resolution is ModelCheckpointResolver.ResolutionResult.Found) {
+        updated = updated.copy(checkpointRelativePath = resolution.relativePath)
+      }
+    }
+
+    val normalizedVoices = updated.voices.map { voice ->
+      if (SYNTHETIC_VOICE_ID_REGEX.matches(voice.id)) {
+        val realStem = File(voice.relativePath).nameWithoutExtension.trim()
+        if (realStem.isNotEmpty() && realStem != voice.id) {
+          voice.copy(id = realStem)
+        } else {
+          voice
+        }
+      } else {
+        voice
+      }
+    }
+    if (normalizedVoices != updated.voices) {
+      updated = updated.copy(voices = normalizedVoices)
+    }
+
+    return updated
   }
 
   private fun resolveActiveModelId(
@@ -347,5 +420,6 @@ class TtsModelRepository(
 
   private companion object {
     const val MANIFEST_FILE_NAME = "manifest.json"
+    val SYNTHETIC_VOICE_ID_REGEX = Regex("^voice_\\d+$")
   }
 }

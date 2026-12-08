@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ketabkhan.app.domain.diagnostics.DiagnosticsCollector
 import com.ketabkhan.app.domain.diagnostics.DiagnosticsSnapshot
 import com.ketabkhan.app.domain.diagnostics.InstallStatusKind
 import com.ketabkhan.app.domain.text.PersianDigits
@@ -291,6 +292,25 @@ fun DiagnosticsScreen(
               value = if (engine.isModelReady) "آماده (${engine.activeModelName ?: "انتخاب‌شده"})" else "مدلی آماده نیست",
             )
             DiagnosticsRow(
+              label = "مسیر نسبی چک‌پوینت",
+              value = DiagnosticsCollector.formatCheckpointRelativePathLabel(engine.resolvedCheckpointRelativePath),
+              modifier = Modifier.testTag("diagnostics_checkpoint_relative_path"),
+            )
+            DiagnosticsRow(
+              label = "تعداد صداهای شناسایی‌شده",
+              value = PersianDigits.formatInt(engine.identifiedVoicesCount),
+              modifier = Modifier.testTag("diagnostics_identified_voices_count"),
+            )
+            DiagnosticsRow(
+              label = "زبان‌های اعلام‌شدهٔ موتور",
+              value = if (engine.declaredLanguages.isEmpty()) {
+                "هنوز بارگذاری نشده"
+              } else {
+                engine.declaredLanguages.joinToString("، ")
+              },
+              modifier = Modifier.testTag("diagnostics_declared_languages"),
+            )
+            DiagnosticsRow(
               label = "کد زبان پذیرفته‌شده",
               value = engine.acceptedLanguageCode ?: "هنوز بارگذاری نشده (پیش‌فرض fa -> none)",
             )
@@ -484,9 +504,10 @@ private fun DiagnosticsSectionCard(
 private fun DiagnosticsRow(
   label: String,
   value: String,
+  modifier: Modifier = Modifier,
 ) {
   Row(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.SpaceBetween,
     verticalAlignment = Alignment.Top,
   ) {

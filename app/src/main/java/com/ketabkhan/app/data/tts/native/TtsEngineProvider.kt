@@ -67,6 +67,8 @@ object TtsEngineProvider {
     }
   }
 
+  fun currentPhononEngine(): PhononTtsEngine? = activeEngine as? PhononTtsEngine
+
   fun resetForTesting() {
     synchronized(this) {
       activeEngine?.release()

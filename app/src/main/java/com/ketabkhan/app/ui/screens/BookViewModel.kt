@@ -160,9 +160,22 @@ class BookViewModel(
     loadBook()
     viewModelScope.launch {
       ttsEngine.engineState.collect { availability ->
-        val current = _uiState.value as? BookUiState.Loaded ?: return@collect
-        if (current.ttsAvailability != availability) {
+        val current = _uiState.value as? BookUiState.Loaded
+        if (current != null && current.ttsAvailability != availability) {
           _uiState.value = current.copy(ttsAvailability = availability)
+        }
+        val voices = ttsEngine.listAvailableVoices()
+        if (voices != _availableVoices.value) {
+          _availableVoices.value = voices
+        }
+      }
+    }
+    if (ttsEngine is PhononTtsEngine) {
+      viewModelScope.launch {
+        ttsEngine.availableVoicesFlow.collect { voices ->
+          if (voices.isNotEmpty() || _availableVoices.value.isNotEmpty()) {
+            _availableVoices.value = voices
+          }
         }
       }
     }
@@ -232,6 +245,7 @@ class BookViewModel(
         readingSettings = activeSettings,
       )
       val ttsAvailability = ttsEngine.checkAvailability()
+      _availableVoices.value = ttsEngine.listAvailableVoices()
 
       _uiState.value = BookUiState.Loaded(
         content = content,

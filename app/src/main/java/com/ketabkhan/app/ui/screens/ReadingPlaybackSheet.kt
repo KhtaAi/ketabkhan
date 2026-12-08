@@ -465,40 +465,59 @@ private fun SampleSentenceTestSection(
         }
       }
 
-      AnimatedVisibility(visible = testMetrics != null) {
-        testMetrics?.let { metrics ->
-          Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("test_sentence_metrics_banner"),
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (testMetrics != null) {
+          MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("test_sentence_metrics_banner"),
+      ) {
+        if (testMetrics == null) {
+          Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            Column(
-              modifier = Modifier.padding(12.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Text(
-                text = "نتایج آزمایش صوتی (${metrics.voiceName}):",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-              )
-              MetricRow(
-                label = "زمان بارگذاری مدل:",
-                value = "${PersianDigits.formatLong(metrics.modelLoadTimeMs)} میلی‌ثانیه",
-                icon = Icons.Default.Timer,
-              )
-              MetricRow(
-                label = "تأخیر تا نخستین صدا (TTFA):",
-                value = "${PersianDigits.formatFloat(metrics.ttfaMs.toFloat(), 0)} میلی‌ثانیه",
-                icon = Icons.Default.Speed,
-              )
-              MetricRow(
-                label = "ضریب سرعت نسبت به زمان واقعی:",
-                value = "${PersianDigits.formatFloat(metrics.speedMultiplier.toFloat(), 2)} برابر سرعت واقعی",
-                icon = Icons.Default.GraphicEq,
-              )
-            }
+            Text(
+              text = "نتایج آزمایش صوتی",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "هنوز اندازه‌گیری نشده است",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.testTag("test_sentence_metrics_empty"),
+            )
+          }
+        } else {
+          Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Text(
+              text = "نتایج آزمایش صوتی (${testMetrics.voiceName}):",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            MetricRow(
+              label = "زمان بارگذاری مدل:",
+              value = "${PersianDigits.formatLong(testMetrics.modelLoadTimeMs)} میلی‌ثانیه",
+              icon = Icons.Default.Timer,
+            )
+            MetricRow(
+              label = "تأخیر تا نخستین صدا (TTFA):",
+              value = "${PersianDigits.formatFloat(testMetrics.ttfaMs.toFloat(), 0)} میلی‌ثانیه",
+              icon = Icons.Default.Speed,
+            )
+            MetricRow(
+              label = "ضریب سرعت نسبت به زمان واقعی:",
+              value = "${PersianDigits.formatFloat(testMetrics.speedMultiplier.toFloat(), 2)} برابر سرعت واقعی",
+              icon = Icons.Default.GraphicEq,
+            )
           }
         }
       }

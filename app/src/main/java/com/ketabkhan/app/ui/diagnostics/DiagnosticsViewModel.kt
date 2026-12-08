@@ -5,8 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ketabkhan.app.data.model.TtsModelRepository
+import com.ketabkhan.app.data.tts.`native`.PhononRuntimeDiagnostics
+import com.ketabkhan.app.data.tts.`native`.TtsEngineProvider
 import com.ketabkhan.app.domain.diagnostics.DiagnosticsCollector
 import com.ketabkhan.app.domain.diagnostics.DiagnosticsSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -23,10 +26,14 @@ class DiagnosticsViewModel(
   },
 ) : ViewModel() {
 
+  private val runtimeDiagnosticsFlow: StateFlow<PhononRuntimeDiagnostics?> =
+    TtsEngineProvider.currentPhononEngine()?.runtimeDiagnostics ?: MutableStateFlow(null)
+
   val snapshot: StateFlow<DiagnosticsSnapshot> = combine(
     modelRepository.models,
     modelRepository.activeModel,
-  ) { models, activeModel ->
+    runtimeDiagnosticsFlow,
+  ) { models, activeModel, _ ->
     snapshotBuilder(models, activeModel)
   }.stateIn(
     scope = viewModelScope,

@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -80,6 +81,8 @@ class ReadingPlaybackControllerTest {
 
   class FakeTtsEngine(
     var availability: TtsAvailability = TtsAvailability.Ready,
+    var failMessage: String? = null,
+    var emitAudioChunks: Boolean = true,
   ) : TtsEngine {
     private val _engineState = MutableStateFlow(availability)
     override val engineState: StateFlow<TtsAvailability> = _engineState
@@ -108,16 +111,22 @@ class ReadingPlaybackControllerTest {
     override fun synthesizeSentence(sentence: String): Flow<TtsSynthesisEvent> = flow {
       synthesizeCalls.add(sentence)
       emit(TtsSynthesisEvent.Progress(0.1f, "تولید صوت..."))
-      emit(
-        TtsSynthesisEvent.AudioChunk(
-          TtsAudioChunk(
-            pcm16Mono = ShortArray(480) { 1000 },
-            sampleRateHz = TTS_SAMPLE_RATE_HZ,
-            channelCount = TTS_CHANNEL_COUNT_MONO,
-            isFinal = false,
+      failMessage?.let { msg ->
+        emit(TtsSynthesisEvent.Failed(msg))
+        return@flow
+      }
+      if (emitAudioChunks) {
+        emit(
+          TtsSynthesisEvent.AudioChunk(
+            TtsAudioChunk(
+              pcm16Mono = ShortArray(480) { 1000 },
+              sampleRateHz = TTS_SAMPLE_RATE_HZ,
+              channelCount = TTS_CHANNEL_COUNT_MONO,
+              isFinal = false,
+            )
           )
         )
-      )
+      }
       emit(TtsSynthesisEvent.Completed)
     }
 
@@ -259,6 +268,33 @@ class ReadingPlaybackControllerTest {
     assertNotNull(metrics)
     assertEquals("پریسا", metrics!!.voiceName)
     assertTrue(metrics.audioDurationMs > 0.0)
+    assertTrue(metrics.ttfaMs > 0.0)
+    assertTrue(metrics.speedMultiplier > 0.0)
     assertTrue(sink.totalAudioSamplesWritten.get() > 0L)
+  }
+
+  @Test
+  fun `testSampleSentence leaves testMetrics null and enters Error when synthesis fails`() = runTest {
+    val engine = FakeTtsEngine(failMessage = "خطای بارگذاری مدل در مسیر phonon/model")
+    val sink = FakeAudioSink()
+    val controller = ReadingPlaybackController(engine, sink, this, UnconfinedTestDispatcher(testScheduler))
+
+    controller.testSampleSentence("جملهٔ آزمایشی").join()
+
+    assertNull("Failed synthesis must never produce fabricated benchmark metrics", controller.testMetrics.value)
+    assertTrue(controller.state.value is PlaybackState.Error)
+    assertTrue((controller.state.value as PlaybackState.Error).message.contains("phonon/model"))
+  }
+
+  @Test
+  fun `testSampleSentence leaves testMetrics null when synthesis yields zero audio chunks`() = runTest {
+    val engine = FakeTtsEngine(emitAudioChunks = false)
+    val sink = FakeAudioSink()
+    val controller = ReadingPlaybackController(engine, sink, this, UnconfinedTestDispatcher(testScheduler))
+
+    controller.testSampleSentence("جملهٔ آزمایشی").join()
+
+    assertNull("Zero-sample synthesis must never produce benchmark metrics", controller.testMetrics.value)
+    assertTrue(controller.state.value is PlaybackState.Error)
   }
 }

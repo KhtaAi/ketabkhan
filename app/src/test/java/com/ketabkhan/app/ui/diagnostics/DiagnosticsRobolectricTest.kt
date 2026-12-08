@@ -23,6 +23,7 @@ import com.ketabkhan.app.domain.diagnostics.DiagnosticsCollector
 import com.ketabkhan.app.domain.diagnostics.DiagnosticsSnapshot
 import com.ketabkhan.app.domain.diagnostics.FontWeightDiagnostics
 import com.ketabkhan.app.domain.diagnostics.InstallStatusKind
+import com.ketabkhan.app.domain.diagnostics.NativeEngineDiagnostics
 import com.ketabkhan.app.ui.screens.LibraryScreen
 import com.ketabkhan.app.ui.screens.LibraryViewModel
 import com.ketabkhan.app.ui.theme.KetabkhanTheme
@@ -89,6 +90,20 @@ class DiagnosticsRobolectricTest {
       importedModelsCount = 1,
       activeModelName = "cilla-mini hf_secretToken123 /data/user/0/com.ketabkhan.app/files/tts_models/abc",
       extractionCacheSchemaVersion = CURRENT_EXTRACTION_SCHEMA_VERSION,
+      nativeEngine = NativeEngineDiagnostics(
+        isLibraryAvailable = true,
+        libraryStatusText = "حاضر (libptts_ffi.so)",
+        pinnedTag = "v0.8.1",
+        pinnedCommitSha = "c59d579471b6fb5d90bff307ed109b55b6e2c294",
+        isModelReady = true,
+        activeModelName = "cilla-mini",
+        resolvedCheckpointRelativePath = "phonon/model",
+        identifiedVoicesCount = 3,
+        declaredLanguages = listOf("en", "none"),
+        acceptedLanguageCode = "none",
+        languageResolutionReason = "fallback",
+        configuredThreads = 2,
+      ),
     )
 
     val report = DiagnosticsCollector.formatClipboardReport(snapshot)
@@ -100,6 +115,9 @@ class DiagnosticsRobolectricTest {
     assertTrue(report.contains("به‌روزرسانی روی نصب قبلی"))
     assertTrue(report.contains("وزیرمتن معمولی"))
     assertTrue(report.contains("۶"))
+    assertTrue(report.contains("phonon/model"))
+    assertTrue(report.contains("۳"))
+    assertTrue(report.contains("en، none"))
 
     assertFalse("HF token must never appear in report", report.contains("hf_secretToken123"))
     assertFalse("Private filesystem path must never appear in report", report.contains("/data/user/0/"))
@@ -121,9 +139,10 @@ class DiagnosticsRobolectricTest {
       displayName = "cilla-mini",
       rootDirPath = "/data/user/0/com.ketabkhan.app/files/tts_models/m1",
       weightsRelativePath = "phonon/model/tts.safetensors",
-      tokenizerRelativePath = "tokenizer.model",
-      configRelativePath = "config.yaml",
+      tokenizerRelativePath = "phonon/model/tokenizer.json",
+      configRelativePath = "phonon/model/config.json",
       phononRelativePath = "phonon",
+      checkpointRelativePath = "phonon/model",
       totalSizeBytes = 123_456L,
       voices = emptyList(),
       importedAtMillis = 1_700_000_000_000L,
@@ -133,10 +152,15 @@ class DiagnosticsRobolectricTest {
       appContext = context,
       modelRepository = modelRepo,
       snapshotBuilder = { _, _ ->
-        DiagnosticsCollector.collect(context, listOf(sampleModel), sampleModel).copy(
+        val collected = DiagnosticsCollector.collect(context, listOf(sampleModel), sampleModel)
+        collected.copy(
           firstInstallTimeMillis = 1_700_000_000_000L,
           lastUpdateTimeMillis = 1_700_050_000_000L,
           installStatus = InstallStatusKind.UPDATED_OVER_PREVIOUS,
+          nativeEngine = collected.nativeEngine.copy(
+            identifiedVoicesCount = 3,
+            declaredLanguages = listOf("en", "none"),
+          ),
         )
       },
     )
@@ -176,6 +200,15 @@ class DiagnosticsRobolectricTest {
     composeTestRule.onNodeWithTag("diagnostics_list")
       .performScrollToNode(hasTestTag("diagnostics_native_engine_card"))
     composeTestRule.onNodeWithTag("diagnostics_native_engine_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("diagnostics_list")
+      .performScrollToNode(hasTestTag("diagnostics_checkpoint_relative_path"))
+    composeTestRule.onNodeWithText("phonon/model").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("diagnostics_list")
+      .performScrollToNode(hasTestTag("diagnostics_identified_voices_count"))
+    composeTestRule.onNodeWithText("۳").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("diagnostics_list")
+      .performScrollToNode(hasTestTag("diagnostics_declared_languages"))
+    composeTestRule.onNodeWithText("en، none").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("copy_diagnostics_button").performClick()
     composeTestRule.waitForIdle()
@@ -188,6 +221,8 @@ class DiagnosticsRobolectricTest {
     assertTrue(clipText.contains("com.ketabkhan.app"))
     assertTrue(clipText.contains("cilla-mini"))
     assertTrue(clipText.contains("موتور صوتی نیتیو (Phonon)"))
+    assertTrue(clipText.contains("phonon/model"))
+    assertTrue(clipText.contains("en، none"))
     assertFalse(clipText.contains("/data/user/0/"))
   }
 }

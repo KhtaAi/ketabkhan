@@ -29,6 +29,7 @@ data class ModelManifest(
   val tokenizerRelativePath: String,
   val configRelativePath: String,
   val phononRelativePath: String? = null,
+  val checkpointRelativePath: String? = null,
   val totalSizeBytes: Long,
   val voices: List<ModelVoiceAsset>,
   val importedAtMillis: Long,
@@ -73,6 +74,7 @@ object ModelManifestJson {
       put("tokenizerRelativePath", manifest.tokenizerRelativePath)
       put("configRelativePath", manifest.configRelativePath)
       put("phononRelativePath", manifest.phononRelativePath ?: JSONObject.NULL)
+      put("checkpointRelativePath", manifest.checkpointRelativePath ?: JSONObject.NULL)
       put("totalSizeBytes", manifest.totalSizeBytes)
       put("voices", voicesArray)
       put("importedAtMillis", manifest.importedAtMillis)
@@ -111,6 +113,8 @@ object ModelManifestJson {
 
     val phononRel = obj.optString("phononRelativePath")
       .takeIf { it.isNotBlank() && it != "null" }
+    val checkpointRel = obj.optString("checkpointRelativePath")
+      .takeIf { it.isNotBlank() && it != "null" }
     val valMsg = obj.optString("validationMessage")
       .takeIf { it.isNotBlank() && it != "null" }
     val acceptedAt = if (obj.has("licenseAcceptedAtMillis") && !obj.isNull("licenseAcceptedAtMillis")) {
@@ -131,6 +135,7 @@ object ModelManifestJson {
       tokenizerRelativePath = obj.getString("tokenizerRelativePath"),
       configRelativePath = obj.getString("configRelativePath"),
       phononRelativePath = phononRel,
+      checkpointRelativePath = checkpointRel,
       totalSizeBytes = obj.optLong("totalSizeBytes", 0L),
       voices = voices,
       importedAtMillis = obj.optLong("importedAtMillis", 0L),
