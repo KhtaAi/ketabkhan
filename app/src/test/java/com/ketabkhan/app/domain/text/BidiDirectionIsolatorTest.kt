@@ -37,10 +37,13 @@ class BidiDirectionIsolatorTest {
   fun `repairs mirrored reference marks in display output only without mutating stored text and remains idempotent`() {
     val storedCachedText = "روایتی از [11[ تجربه و ]2] و (۳( و )4) است."
     val displayBlock = BidiDirectionIsolator.formatForDisplay(storedCachedText, BlockLanguage.PERSIAN)
-    assertTrue(displayBlock.contains("\u2066[11]\u2069"))
-    assertTrue(displayBlock.contains("\u2066[2]\u2069"))
-    assertTrue(displayBlock.contains("\u2066(۳)\u2069"))
-    assertTrue(displayBlock.contains("\u2066(4)\u2069"))
+    assertTrue(displayBlock.contains("[11]"))
+    assertTrue(displayBlock.contains("[2]"))
+    assertTrue(displayBlock.contains("(۳)"))
+    assertTrue(displayBlock.contains("(4)"))
+    // Space-preceded references must not be wrapped with LRI/PDI (prevents unwanted line breaks)
+    assertFalse(displayBlock.contains("\u2066[11]\u2069"))
+    assertFalse(displayBlock.contains("\u2066[2]\u2069"))
     assertFalse(displayBlock.contains("[11["))
     // Original stored string remains untouched
     assertTrue(storedCachedText.contains("[11["))
@@ -48,7 +51,33 @@ class BidiDirectionIsolatorTest {
     assertEquals(displayBlock, BidiDirectionIsolator.formatForDisplay(displayBlock, BlockLanguage.PERSIAN))
 
     val multilineDisplay = BidiDirectionIsolator.formatMultilineForDisplay("بند نخست از [11[ تجربه")
-    assertTrue(multilineDisplay.contains("\u2066[11]\u2069"))
+    assertEquals("بند نخست از [11] تجربه", multilineDisplay)
     assertEquals(multilineDisplay, BidiDirectionIsolator.formatMultilineForDisplay(multilineDisplay))
+  }
+
+  @Test
+  fun `wraps only non-whitespace-preceded references with LRI PDI and adds no extra space before newlines`() {
+    val atStart = BidiDirectionIsolator.isolateReferenceMarks("[11] تجربه")
+    assertEquals("[11] تجربه", atStart)
+    assertFalse(atStart.contains(BidiDirectionIsolator.LRI))
+
+    val afterSpace = BidiDirectionIsolator.isolateReferenceMarks("از [11] تجربه و از (۲) بند")
+    assertEquals("از [11] تجربه و از (۲) بند", afterSpace)
+    assertFalse(afterSpace.contains(BidiDirectionIsolator.LRI))
+
+    val attachedToWord = BidiDirectionIsolator.isolateReferenceMarks("رسمی[2] او و بند(۳) ادامه")
+    assertEquals("رسمی\u2066[2]\u2069 او و بند\u2066(۳)\u2069 ادامه", attachedToWord)
+    // Idempotent on second pass
+    assertEquals(attachedToWord, BidiDirectionIsolator.isolateReferenceMarks(attachedToWord))
+
+    val multilineWithEndOfLineRef = BidiDirectionIsolator.formatMultilineForDisplay(
+      "رسمی[2]\n[11] تجربه\nاز (۴) بند"
+    )
+    assertEquals("رسمی\u2066[2]\u2069\n[11] تجربه\nاز (۴) بند", multilineWithEndOfLineRef)
+    assertFalse(multilineWithEndOfLineRef.contains("\u2069 \n"))
+    assertEquals(
+      multilineWithEndOfLineRef,
+      BidiDirectionIsolator.formatMultilineForDisplay(multilineWithEndOfLineRef),
+    )
   }
 }

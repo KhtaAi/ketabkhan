@@ -102,8 +102,10 @@ class PersianTextCleanerTest {
     val cleaned = PersianTextCleaner.cleanInline(raw)
     assertEquals("طبق گزارش رسمی[2] او اعلام کرد[3] تا نتیجه مشخص شود.", cleaned)
 
-    val isolated = BidiDirectionIsolator.formatForDisplay("[1]", BlockLanguage.PERSIAN)
-    assertTrue(isolated.contains("\u2066[1]\u2069"))
+    val isolated = BidiDirectionIsolator.formatForDisplay(cleaned, BlockLanguage.PERSIAN)
+    assertTrue(isolated.contains("\u2066[2]\u2069"))
+    assertTrue(isolated.contains("\u2066[3]\u2069"))
+    assertEquals("[1]", BidiDirectionIsolator.formatForDisplay("[1]", BlockLanguage.PERSIAN))
   }
 
   @Test

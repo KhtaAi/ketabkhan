@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -305,6 +306,7 @@ internal fun PageTextCard(
                 textDirection = if (isLatinPage) TextDirection.Ltr else TextDirection.Rtl,
               ),
               color = MaterialTheme.colorScheme.onSurface,
+              textAlign = TextAlign.Justify,
               modifier = Modifier
                 .fillMaxWidth()
                 .testTag("page_text_${page.pageNumber}"),

@@ -133,7 +133,9 @@ class PersianSpeechNormalizerTest {
   }
 
   @Test
-  fun `toSpokenSegments emits 300ms pauses for comma semicolon colon and 450ms for spaced or edge dashes and ellipsis`() {
+  fun `toSpokenSegments emits 150ms pauses for comma semicolon colon and 250ms for spaced or edge dashes and ellipsis`() {
+    assertEquals(150L, PersianSpeechNormalizer.CLAUSE_PAUSE_MS)
+    assertEquals(250L, PersianSpeechNormalizer.PARENTHETICAL_PAUSE_MS)
     val commaSegments = PersianSpeechNormalizer.toSpokenSegments("نخست، دوم؛ سوم: چهارم.")
     assertEquals(
       listOf(
@@ -195,9 +197,9 @@ class PersianSpeechNormalizerTest {
     val segments = PersianSpeechNormalizer.toSpokenSegments(sample)
     assertEquals(
       listOf(
-        SpokenSegment("در بسیاری از داستان های اساطیری و تاریخی", 300L),
-        SpokenSegment("قهرمانان", 450L),
-        SpokenSegment("موسی و عیسی تا کوروش و گیلگمش", 450L),
+        SpokenSegment("در بسیاری از داستان های اساطیری و تاریخی", 150L),
+        SpokenSegment("قهرمانان", 250L),
+        SpokenSegment("موسی و عیسی تا کوروش و گیلگمش", 250L),
         SpokenSegment("حکایت و روایتی از تجربه نزدیگ به مرگ", 0L),
       ),
       segments,

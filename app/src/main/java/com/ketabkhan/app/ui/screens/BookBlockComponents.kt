@@ -379,7 +379,7 @@ private fun DocumentBlockContent(
               fontWeight = if (isActiveReading) FontWeight.Bold else FontWeight.Medium,
             ),
             color = MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
+            textAlign = TextAlign.Justify,
             modifier = Modifier.fillMaxWidth(),
           )
         }
@@ -403,6 +403,7 @@ private fun DocumentBlockContent(
             language = block.language,
             style = bodyStyle,
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Justify,
             modifier = Modifier
               .weight(1f)
               .testTag("block_${block.id}"),
@@ -418,6 +419,7 @@ private fun DocumentBlockContent(
           language = block.language,
           style = bodyStyle,
           color = MaterialTheme.colorScheme.onSurface,
+          textAlign = TextAlign.Justify,
           modifier = Modifier
             .fillMaxWidth()
             .testTag("block_${block.id}"),
@@ -451,6 +453,7 @@ private fun DocumentBlockContent(
             language = block.language,
             style = footnoteStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Justify,
             modifier = Modifier.weight(1f),
           )
           if (showStartPlay) {

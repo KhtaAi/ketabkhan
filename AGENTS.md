@@ -1521,4 +1521,31 @@ detection, user-acknowledgement gating, manifest migration, and card disclosure 
      and legacy manifest migration on `loadModels` are mandatory.
 
 
-
+
+---
+
+## 39. تنظیمات خوانش و نمایش بهینه (فاز ۲۲)
+Per section 0.5, Phase 22 establishes the following permanent prosodic pause, Bidi reference
+isolation, and Persian page typography rules:
+
+1. **Shorter Natural Synthesis-Boundary Pauses (`PersianSpeechNormalizer`):**
+   - `CLAUSE_PAUSE_MS` (`،`, `؛`, `:`) MUST be `150L` ms and `PARENTHETICAL_PAUSE_MS`
+     (spaced/edge `-`, `–`, `—` and `…` / `...`) MUST be `250L` ms so clause and parenthetical
+     breaks sound natural rather than overly long.
+   - Edge pause stripping, consecutive max-pause merging, and spaceless dash removal without pause
+     remain strictly preserved.
+2. **Line-Break-Safe Reference Isolation (`BidiDirectionIsolator.isolateReferenceMarks`):**
+   - Reference marks (`[n]`, `(n)`) MUST ONLY be wrapped with `LRI` (`\u2066`) and `PDI` (`\u2069`)
+     when NOT at text/line start and immediately preceded by a non-whitespace character (e.g.,
+     `رسمی[2] او`). References at line/text start or after whitespace (e.g., `[11] تجربه` or
+     `از [11] تجربه`) MUST NOT receive `LRI`/`PDI`, preventing spurious line breaks while still
+     repairing mirrored forms in display output and remaining strictly idempotent.
+   - End-of-line references followed by `\n` MUST NOT introduce extra trailing whitespace after `PDI`.
+3. **Justified Body & Prose Alignment (`BookBlockComponents` & `BookScreenSections`):**
+   - `DirectionalBlockText` for `BODY_PARAGRAPH`, `FOOTNOTE`, and `CENTERED_SHORT_LINE`, as well as
+     the plain/raw page `Text` in `PageTextCard`, MUST use `textAlign = TextAlign.Justify`.
+   - Structural headings and metadata (`PAGE_TITLE`, `SUBTITLE`, `TOC_ENTRY`, `HEADER`, `FOOTER`,
+     `PAGE_NUMBER`, `REFERENCE_MARK`) keep their default alignment unchanged.
+4. **Mandatory Verification:** Unit and Robolectric tests verifying `150L`/`250L` pause outputs,
+   non-whitespace-only `LRI`/`PDI` reference wrapping with zero trailing newline space, and
+   `TextAlign.Justify` on structured body blocks and plain view are mandatory.

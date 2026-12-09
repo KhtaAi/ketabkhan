@@ -573,7 +573,7 @@ class PhononTtsEngineTest {
       fakeBinding.speakTextCalls,
     )
     val audioChunks = events.filterIsInstance<TtsSynthesisEvent.AudioChunk>().map { it.chunk }
-    val expectedSilenceSamples = (300L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
+    val expectedSilenceSamples = (150L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
     val silenceChunks = audioChunks.filter { chunk ->
       chunk.pcm16Mono.size == expectedSilenceSamples && chunk.pcm16Mono.all { it == 0.toShort() }
     }
@@ -630,16 +630,16 @@ class PhononTtsEngineTest {
     )
     assertFalse(fakeBinding.speakTextCalls.joinToString(" ").contains("یازده"))
 
-    // Verify exact ordering: [speech1 (2 chunks), silence 300ms, speech2 (2 chunks), silence 450ms, speech3 (2 chunks), silence 450ms, speech4 (2 chunks)]
+    // Verify exact ordering: [speech1 (2 chunks), silence 150ms, speech2 (2 chunks), silence 250ms, speech3 (2 chunks), silence 250ms, speech4 (2 chunks)]
     val chunks = events.filterIsInstance<TtsSynthesisEvent.AudioChunk>().map { it.chunk }
     assertEquals(11, chunks.size)
-    val silence300Samples = (300L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
-    val silence450Samples = (450L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
-    assertEquals(silence300Samples, chunks[2].pcm16Mono.size)
+    val silence150Samples = (150L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
+    val silence250Samples = (250L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
+    assertEquals(silence150Samples, chunks[2].pcm16Mono.size)
     assertTrue(chunks[2].pcm16Mono.all { it == 0.toShort() })
-    assertEquals(silence450Samples, chunks[5].pcm16Mono.size)
+    assertEquals(silence250Samples, chunks[5].pcm16Mono.size)
     assertTrue(chunks[5].pcm16Mono.all { it == 0.toShort() })
-    assertEquals(silence450Samples, chunks[8].pcm16Mono.size)
+    assertEquals(silence250Samples, chunks[8].pcm16Mono.size)
     assertTrue(chunks[8].pcm16Mono.all { it == 0.toShort() })
 
     // Verify authentic benchmark aggregation across the 4 native calls

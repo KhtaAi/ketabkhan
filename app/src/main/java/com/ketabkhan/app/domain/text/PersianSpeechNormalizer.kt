@@ -20,8 +20,8 @@ data class SpokenSegment(
  */
 object PersianSpeechNormalizer {
 
-  const val CLAUSE_PAUSE_MS = 300L
-  const val PARENTHETICAL_PAUSE_MS = 450L
+  const val CLAUSE_PAUSE_MS = 150L
+  const val PARENTHETICAL_PAUSE_MS = 250L
 
   private const val PAUSE_CLAUSE_MARKER = '\uE001'
   private const val PAUSE_PARENTHETICAL_MARKER = '\uE002'
@@ -111,7 +111,7 @@ object PersianSpeechNormalizer {
     text = spacelessDigitDashRegex.replace(text, " ")
     text = spacelessLetterDashRegex.replace(text, " ")
 
-    // 8. Mark parenthetical/edge dashes (-, –, — with adjacent whitespace or at edge of text) as 450ms pauses
+    // 8. Mark parenthetical/edge dashes (-, –, — with adjacent whitespace or at edge of text) as 250ms pauses
     text = replaceDashesWithPauseMarkers(text)
 
     // 9. Convert slash-separated numeric sequences (e.g., 1399/02/15 -> each part as spoken words)
@@ -142,7 +142,7 @@ object PersianSpeechNormalizer {
       " ${digitsToPersianWords(match.value)} "
     }
 
-    // 13. Mark ellipsis (…, ...) as 450ms pause and clause punctuation (،, ؛, :) as 300ms pause
+    // 13. Mark ellipsis (…, ...) as 250ms pause and clause punctuation (،, ؛, :) as 150ms pause
     text = ellipsisPauseRegex.replace(text, " $PAUSE_PARENTHETICAL_MARKER ")
     text = clausePauseRegex.replace(text, " $PAUSE_CLAUSE_MARKER ")
 

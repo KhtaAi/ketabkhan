@@ -81,7 +81,14 @@ object BidiDirectionIsolator {
       val end = match.range.last + 1
       val alreadyWrapped = start > 0 && normalized[start - 1] == LRI &&
         end < normalized.length && normalized[end] == PDI
-      if (alreadyWrapped) match.value else "$LRI${match.value}$PDI"
+      val precededByNonWhitespace = start > 0 &&
+        !normalized[start - 1].isWhitespace() &&
+        !Character.isSpaceChar(normalized[start - 1].code)
+      when {
+        alreadyWrapped -> match.value
+        precededByNonWhitespace -> "$LRI${match.value}$PDI"
+        else -> match.value
+      }
     }
   }
 

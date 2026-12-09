@@ -2,17 +2,23 @@ package com.ketabkhan.app.ui.screens
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextAlign
 import androidx.test.core.app.ApplicationProvider
 import com.ketabkhan.app.data.pdf.BlockLanguage
 import com.ketabkhan.app.data.pdf.BookRepository
+import com.ketabkhan.app.data.pdf.DocumentBlockType
 import com.ketabkhan.app.data.pdf.ImportOutcome
 import com.ketabkhan.app.data.reading.ReadingSettingsRepository
 import com.ketabkhan.app.domain.reading.TitlePauseDuration
@@ -222,6 +228,104 @@ class BookScreenStructuredRobolectricTest {
     assertTrue(updated.readingSettings.readLatinBlocks)
     assertTrue(updated.rangeSummary.readingPlan.skippedBlocks.none { it.block.id == latinBlock.id })
     assertTrue(updated.rangeSummary.readingPlan.items.any { it.spokenText.contains("from the author.") })
+  }
+
+  @Test
+  fun `renders body paragraphs footnotes and plain view with TextAlign Justify while keeping titles unforced`() {
+    val pdfFile = buildMultiLineStructuredPdf(
+      target = tempFolder.newFile("justify_alignment_book.pdf"),
+      title = "کتاب آزمایشی هم‌ترازی",
+      pages = listOf(
+        listOf(
+          LineSpec("فصل نخست کتاب", y = 710f, fontSize = 18f, isBold = true, rightX = 410f),
+          LineSpec(
+            "نویسنده در این بند طولانی درباره پیشینه تاریخی این موضوع به تفصیل سخن می‌گوید تا متن هم‌تراز شود.",
+            y = 650f,
+            fontSize = 12f,
+            rightX = 500f,
+          ),
+          LineSpec("پاورقی نمونه صفحه نخست.", y = 100f, fontSize = 9f, rightX = 500f),
+        ),
+      ),
+    )
+
+    val bookRepo = BookRepository(context)
+    val settingsRepo = ReadingSettingsRepository(context)
+    val bookId = runBlocking {
+      (bookRepo.importAndExtractBook(Uri.fromFile(pdfFile)) {} as ImportOutcome.Success).book.id
+    }
+    val viewModel = BookViewModel(
+      bookId = bookId,
+      repository = bookRepo,
+      readingSettingsRepository = settingsRepo,
+    )
+
+    composeTestRule.setContent {
+      KetabkhanTheme {
+        BookScreen(viewModel = viewModel, onNavigateBack = {})
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 15_000) {
+      ShadowLooper.idleMainLooper()
+      viewModel.uiState.value is BookUiState.Loaded
+    }
+    ShadowLooper.idleMainLooper()
+    composeTestRule.waitForIdle()
+
+    val loaded = viewModel.uiState.value as BookUiState.Loaded
+    val pageBlocks = loaded.content.pages[0].blocks
+    val titleBlock = pageBlocks.first { it.type == DocumentBlockType.PAGE_TITLE }
+    val bodyBlock = pageBlocks.first { it.type == DocumentBlockType.BODY_PARAGRAPH }
+    val footnoteBlock = pageBlocks.first { it.type == DocumentBlockType.FOOTNOTE }
+
+    val bodyLayouts = mutableListOf<TextLayoutResult>()
+    composeTestRule.onNodeWithTag("block_${bodyBlock.id}")
+      .assertIsDisplayed()
+      .fetchSemanticsNode()
+      .config[SemanticsActions.GetTextLayoutResult]
+      .action
+      ?.invoke(bodyLayouts)
+    assertEquals(TextAlign.Justify, bodyLayouts.first().layoutInput.style.textAlign)
+
+    val titleLayouts = mutableListOf<TextLayoutResult>()
+    composeTestRule.onNode(
+      hasText(titleBlock.text, substring = true) and hasAnyAncestor(hasTestTag("block_${titleBlock.id}"))
+    )
+      .assertIsDisplayed()
+      .fetchSemanticsNode()
+      .config[SemanticsActions.GetTextLayoutResult]
+      .action
+      ?.invoke(titleLayouts)
+    assertFalse(titleLayouts.first().layoutInput.style.textAlign == TextAlign.Justify)
+
+    val footnoteLayouts = mutableListOf<TextLayoutResult>()
+    composeTestRule.onNode(
+      hasText(footnoteBlock.text, substring = true) and hasAnyAncestor(hasTestTag("block_${footnoteBlock.id}"))
+    )
+      .assertIsDisplayed()
+      .fetchSemanticsNode()
+      .config[SemanticsActions.GetTextLayoutResult]
+      .action
+      ?.invoke(footnoteLayouts)
+    assertEquals(TextAlign.Justify, footnoteLayouts.first().layoutInput.style.textAlign)
+
+    // Switch to plain view and verify TextAlign.Justify on plain page text as well
+    composeTestRule.onNodeWithTag("book_display_settings_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("plain_view_tab").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("display_settings_done_button").performClick()
+    composeTestRule.waitForIdle()
+
+    val plainLayouts = mutableListOf<TextLayoutResult>()
+    composeTestRule.onNodeWithTag("page_text_1")
+      .assertIsDisplayed()
+      .fetchSemanticsNode()
+      .config[SemanticsActions.GetTextLayoutResult]
+      .action
+      ?.invoke(plainLayouts)
+    assertEquals(TextAlign.Justify, plainLayouts.first().layoutInput.style.textAlign)
   }
 
   private data class LineSpec(
