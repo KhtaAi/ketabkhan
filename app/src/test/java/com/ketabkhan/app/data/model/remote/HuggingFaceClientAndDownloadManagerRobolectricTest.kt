@@ -13,6 +13,8 @@ import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -23,6 +25,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -506,6 +509,387 @@ class HuggingFaceClientAndDownloadManagerRobolectricTest {
     assertTrue(caughtCancel)
     assertTrue("Staging directories must be deleted immediately on cancel", modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") })
     assertNull(modelsRoot.listFiles()?.firstOrNull { it.isDirectory })
+  }
+
+  @Test
+  fun `openFileDownloadStream validates Content-Range start, rejects 200 on Range, and extracts totalExpectedBytes from Content-Range`() {
+    val requestMode = AtomicReference("mismatch_start")
+    val observedRange = AtomicReference<String?>(null)
+
+    val server = startLocalServer { exchange ->
+      observedRange.set(exchange.requestHeaders.getFirst("Range"))
+      when (requestMode.get()) {
+        "mismatch_start" -> {
+          val payload = ByteArray(1000) { 1 }
+          exchange.responseHeaders.add("Content-Range", "bytes 0-999/5000")
+          exchange.sendResponseHeaders(206, payload.size.toLong())
+          exchange.responseBody.use { it.write(payload) }
+        }
+        "http_200_on_range" -> {
+          val payload = ByteArray(5000) { 2 }
+          exchange.sendResponseHeaders(200, payload.size.toLong())
+          exchange.responseBody.use { it.write(payload) }
+        }
+        else -> {
+          val payload = ByteArray(1000) { 3 }
+          exchange.responseHeaders.add("Content-Range", "bytes 1000-1999/5000")
+          exchange.sendResponseHeaders(206, payload.size.toLong())
+          exchange.responseBody.use { it.write(payload) }
+        }
+      }
+    }
+
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+
+    val mismatchEx = try {
+      client.openFileDownloadStream("mehdi-hf/cilla-lite", "main", "phonon/weights.safetensors", null, resumeFromByte = 1000L)
+      null
+    } catch (e: HuggingFaceClientException) {
+      e
+    }
+    assertNotNull("Expected HuggingFaceClientException on mismatched Content-Range start", mismatchEx)
+    assertEquals("bytes=1000-", observedRange.get())
+    assertEquals(HuggingFaceClientException.Kind.SERVER, mismatchEx!!.kind)
+    assertEquals(206, mismatchEx.httpCode)
+    assertEquals(HuggingFaceClient.CONTENT_RANGE_MISMATCH_MESSAGE, mismatchEx.message)
+    assertTrue(HuggingFaceClient.isContentRangeMismatch(mismatchEx))
+
+    requestMode.set("http_200_on_range")
+    val okOnRangeEx = try {
+      client.openFileDownloadStream("mehdi-hf/cilla-lite", "main", "phonon/weights.safetensors", null, resumeFromByte = 1000L)
+      null
+    } catch (e: HuggingFaceClientException) {
+      e
+    }
+    assertNotNull("Expected HuggingFaceClientException when server ignores Range with 200 OK", okOnRangeEx)
+    assertEquals(HuggingFaceClientException.Kind.SERVER, okOnRangeEx!!.kind)
+    assertEquals(206, okOnRangeEx.httpCode)
+    assertEquals(HuggingFaceClient.CONTENT_RANGE_MISMATCH_MESSAGE, okOnRangeEx.message)
+
+    requestMode.set("valid_partial")
+    client.openFileDownloadStream("mehdi-hf/cilla-lite", "main", "phonon/weights.safetensors", null, resumeFromByte = 1000L).use { stream ->
+      assertEquals(206, stream.statusCode)
+      assertEquals(1000L, stream.contentLength)
+      assertEquals(5000L, stream.totalExpectedBytes)
+    }
+  }
+
+  @Test
+  fun `download resets partFile and retries from zero without delay or retry-budget loss when Content-Range mismatches`() = runBlocking {
+    val weightsBytes = buildSafetensorsBytes(
+      totalSize = 512,
+      headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}""",
+    )
+    val tokenizerBytes = byteArrayOf(11, 22, 33, 44)
+    val configBytes = "sample_rate: 24000\n".toByteArray(Charsets.UTF_8)
+    val wavBytes = buildRiffWavBytes()
+
+    val files = mapOf(
+      "phonon/weights.safetensors" to weightsBytes,
+      "phonon/tokenizer.model" to tokenizerBytes,
+      "phonon/config.yaml" to configBytes,
+      "prompts/mina_fa.wav" to wavBytes,
+    )
+    val weightsAttempts = AtomicInteger(0)
+    val observedRanges = CopyOnWriteArrayList<String?>()
+    val delayInvocations = AtomicInteger(0)
+
+    val server = startLocalServer { exchange ->
+      val rel = exchange.requestURI.path.removePrefix("/mehdi-hf/cilla-lite/resolve/main/")
+      val data = files[rel]
+      if (data == null) {
+        exchange.sendResponseHeaders(404, 0)
+        exchange.close()
+        return@startLocalServer
+      }
+      if (rel == "phonon/weights.safetensors") {
+        val attempt = weightsAttempts.incrementAndGet()
+        observedRanges.add(exchange.requestHeaders.getFirst("Range"))
+        when (attempt) {
+          1 -> {
+            // Attempt 1: closes mid-stream after 128 bytes
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            exchange.responseBody.use { out ->
+              out.write(data, 0, 128)
+              out.flush()
+            }
+          }
+          2 -> {
+            // Attempt 2: transient 503
+            exchange.sendResponseHeaders(503, 0)
+            exchange.close()
+          }
+          3 -> {
+            // Attempt 3 (last transient attempt budget): returns mismatched Content-Range start 0 instead of 128
+            exchange.responseHeaders.add("Content-Range", "bytes 0-${data.size - 1}/${data.size}")
+            exchange.sendResponseHeaders(206, data.size.toLong())
+            exchange.responseBody.use { it.write(data) }
+          }
+          else -> {
+            // Attempt 4: fallback from byte 0 (NO Range header) succeeds
+            exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            exchange.responseBody.use { it.write(data) }
+          }
+        }
+        return@startLocalServer
+      }
+      exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+      exchange.sendResponseHeaders(200, data.size.toLong())
+      exchange.responseBody.use { it.write(data) }
+    }
+
+    val modelsRoot = tempFolder.newFolder("hf_range_mismatch_reset")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 256L), availableSpaceProvider = { 1_000_000_000L })
+    val manager = ModelDownloadManager(
+      client = client,
+      importer = importer,
+      availableSpaceProvider = { 1_000_000_000L },
+      retryDelayMillisProvider = {
+        delayInvocations.incrementAndGet()
+        0L
+      },
+    )
+
+    val entries = files.map { (p, b) -> HuggingFaceTreeEntry(p, b.size.toLong(), sha256 = sha256Hex(b)) }
+    val plan = ModelDownloadPlanner.buildPlan("mehdi-hf/cilla-lite", "main", entries)
+    val progressList = mutableListOf<ModelDownloadProgress>()
+
+    val result = manager.downloadAndValidate(plan, null, modelsRoot) { progressList += it }
+    assertTrue("Expected Success after Content-Range mismatch fallback from 0, got $result", result is ModelDownloadResult.Success)
+    assertEquals(4, weightsAttempts.get())
+    assertEquals(null, observedRanges[0])
+    assertEquals("bytes=128-", observedRanges[1])
+    assertEquals("bytes=128-", observedRanges[2])
+    assertEquals("Fallback attempt after Content-Range mismatch must NOT send Range header", null, observedRanges[3])
+    // Delay provider called only for the 2 transient errors (attempt 1 IOException & attempt 2 503), NOT for Content-Range mismatch reset
+    assertEquals(2, delayInvocations.get())
+    val weightsProgress = progressList.filter { it.currentFilePath == "phonon/weights.safetensors" }
+    assertTrue("Expected attempt 4 reported on fallback download", weightsProgress.any { it.attempt == 4 })
+  }
+
+  @Test
+  fun `download reuses verified files cache after failure at later file and reaches attempt 3 on Range resume`() = runBlocking {
+    val weightsBytes = buildSafetensorsBytes(
+      totalSize = 512,
+      headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}""",
+    )
+    val tokenizerBytes = byteArrayOf(10, 20, 30, 40, 50, 60)
+    val configBytes = "sample_rate: 24000\n".toByteArray(Charsets.UTF_8)
+    val wavBytes = buildRiffWavBytes()
+
+    val files = mapOf(
+      "phonon/tokenizer.model" to tokenizerBytes,
+      "phonon/config.yaml" to configBytes,
+      "prompts/mina_fa.wav" to wavBytes,
+      "phonon/weights.safetensors" to weightsBytes,
+    )
+
+    val requestCounts = ConcurrentHashMap<String, AtomicInteger>()
+    val failWeightsPhase = AtomicBoolean(true)
+    val weightsResumePhaseAttempt = AtomicInteger(0)
+
+    val server = startLocalServer { exchange ->
+      val rel = exchange.requestURI.path.removePrefix("/mehdi-hf/cilla-lite/resolve/main/")
+      val data = files[rel]
+      if (data == null) {
+        exchange.sendResponseHeaders(404, 0)
+        exchange.close()
+        return@startLocalServer
+      }
+      requestCounts.computeIfAbsent(rel) { AtomicInteger(0) }.incrementAndGet()
+
+      if (rel == "phonon/weights.safetensors") {
+        if (failWeightsPhase.get()) {
+          exchange.sendResponseHeaders(500, 0)
+          exchange.close()
+          return@startLocalServer
+        }
+        val attempt = weightsResumePhaseAttempt.incrementAndGet()
+        when (attempt) {
+          1 -> {
+            // Mid-stream disconnect after 128 bytes
+            exchange.sendResponseHeaders(200, data.size.toLong())
+            exchange.responseBody.use { out ->
+              out.write(data, 0, 128)
+              out.flush()
+            }
+          }
+          2 -> {
+            // Transient 503
+            exchange.sendResponseHeaders(503, 0)
+            exchange.close()
+          }
+          else -> {
+            // Valid Range resume on attempt 3
+            val range = exchange.requestHeaders.getFirst("Range")
+            val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+            val slice = data.copyOfRange(start, data.size)
+            exchange.responseHeaders.add("Content-Range", "bytes $start-${data.size - 1}/${data.size}")
+            exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+            exchange.sendResponseHeaders(206, slice.size.toLong())
+            exchange.responseBody.use { it.write(slice) }
+          }
+        }
+        return@startLocalServer
+      }
+
+      exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+      exchange.sendResponseHeaders(200, data.size.toLong())
+      exchange.responseBody.use { it.write(data) }
+    }
+
+    val modelsRoot = tempFolder.newFolder("hf_verified_cache_retry")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 256L), availableSpaceProvider = { 1_000_000_000L })
+    val manager = ModelDownloadManager(client, importer, { 1_000_000_000L }, { 0L })
+
+    val orderedFiles = listOf(
+      "phonon/tokenizer.model",
+      "phonon/config.yaml",
+      "prompts/mina_fa.wav",
+      "phonon/weights.safetensors",
+    ).map { path ->
+      val bytes = files.getValue(path)
+      PlannedDownloadFile(path, bytes.size.toLong(), sha256Hex(bytes), null, DownloadFileCategory.PHONON)
+    }
+    val plan = ModelDownloadPlan("mehdi-hf/cilla-lite", "main", orderedFiles, emptyList(), ModelDownloadSelection())
+
+    // Run 1: First 3 files succeed & cache; 4th file fails after 3x 500
+    val firstOutcome = manager.downloadAndValidate(plan, null, modelsRoot)
+    assertTrue(firstOutcome is ModelDownloadResult.Failure)
+    assertTrue("Staging dir must be cleaned on failure", modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") })
+    assertEquals(1, requestCounts["phonon/tokenizer.model"]?.get())
+    assertEquals(1, requestCounts["phonon/config.yaml"]?.get())
+    assertEquals(1, requestCounts["prompts/mina_fa.wav"]?.get())
+
+    // Run 2: Retry download -> first 3 files hit verified cache (ZERO HTTP hits), 4th file succeeds on attempt = 3 via Range
+    failWeightsPhase.set(false)
+    val progressRun2 = mutableListOf<ModelDownloadProgress>()
+    val secondOutcome = manager.downloadAndValidate(plan, null, modelsRoot) { progressRun2 += it }
+    assertTrue("Expected Success on retry, got $secondOutcome", secondOutcome is ModelDownloadResult.Success)
+    assertEquals(1, requestCounts["phonon/tokenizer.model"]?.get())
+    assertEquals(1, requestCounts["phonon/config.yaml"]?.get())
+    assertEquals(1, requestCounts["prompts/mina_fa.wav"]?.get())
+    assertEquals(3, weightsResumePhaseAttempt.get())
+
+    val cacheHitEvents = progressRun2.filter { it.phaseLabel == ModelDownloadManager.VERIFIED_CACHE_HIT_PHASE_LABEL }
+    assertEquals(3, cacheHitEvents.size)
+    assertTrue(
+      "Expected attempt = 3 reported on Range resume",
+      progressRun2.any { it.currentFilePath == "phonon/weights.safetensors" && it.attempt == 3 }
+    )
+    assertTrue(modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") || it.name.startsWith(".hf_verified_cache") })
+  }
+
+  @Test
+  fun `cancelling after verified files skips re-downloading verified files on restart and isolates cache per model`() = runBlocking {
+    val weightsBytes = buildSafetensorsBytes(
+      totalSize = 512,
+      headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}""",
+    )
+    val tokenizerBytes = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+    val configBytes = "sample_rate: 24000\nvoice: fa\n".toByteArray(Charsets.UTF_8)
+    val wavBytes = buildRiffWavBytes()
+
+    val files = mapOf(
+      "phonon/tokenizer.model" to tokenizerBytes,
+      "phonon/config.yaml" to configBytes,
+      "prompts/mina_fa.wav" to wavBytes,
+      "phonon/weights.safetensors" to weightsBytes,
+    )
+    val requestCountsByModel = ConcurrentHashMap<String, AtomicInteger>()
+    val holdWeightsInRun1 = AtomicBoolean(true)
+    val startedWeightsStream = CompletableDeferred<Unit>()
+
+    val server = startLocalServer { exchange ->
+      val fullPath = exchange.requestURI.path
+      val parts = fullPath.trimStart('/').split('/')
+      // /<owner>/<repo>/resolve/<rev>/<rel...>
+      val modelPrefix = "${parts[0]}/${parts[1]}"
+      val rel = parts.drop(4).joinToString("/")
+      val data = files[rel]
+      if (data == null) {
+        exchange.sendResponseHeaders(404, 0)
+        exchange.close()
+        return@startLocalServer
+      }
+      requestCountsByModel.computeIfAbsent("$modelPrefix::$rel") { AtomicInteger(0) }.incrementAndGet()
+
+      if (rel == "phonon/weights.safetensors" && holdWeightsInRun1.get()) {
+        exchange.sendResponseHeaders(200, data.size.toLong())
+        exchange.responseBody.use { out ->
+          out.write(data, 0, 16)
+          out.flush()
+          startedWeightsStream.complete(Unit)
+          runCatching { Thread.sleep(2_000) }
+        }
+        return@startLocalServer
+      }
+
+      exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+      exchange.sendResponseHeaders(200, data.size.toLong())
+      exchange.responseBody.use { it.write(data) }
+    }
+
+    val modelsRoot = tempFolder.newFolder("hf_cancel_verified_cache")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 256L), availableSpaceProvider = { 1_000_000_000L })
+    val manager = ModelDownloadManager(client, importer, { 1_000_000_000L }, { 0L })
+
+    val orderedFiles = listOf(
+      "phonon/tokenizer.model",
+      "phonon/config.yaml",
+      "prompts/mina_fa.wav",
+      "phonon/weights.safetensors",
+    ).map { path ->
+      val bytes = files.getValue(path)
+      PlannedDownloadFile(path, bytes.size.toLong(), sha256Hex(bytes), null, DownloadFileCategory.PHONON)
+    }
+    val cillaPlan = ModelDownloadPlan("mehdi-hf/cilla-lite", "main", orderedFiles, emptyList(), ModelDownloadSelection())
+
+    // Run 1: First 3 files complete & verify, then user cancels mid-stream during weights.safetensors
+    var caughtCancel = false
+    val job = launch {
+      try {
+        manager.downloadAndValidate(cillaPlan, null, modelsRoot)
+      } catch (_: CancellationException) {
+        caughtCancel = true
+      }
+    }
+    startedWeightsStream.await()
+    job.cancel()
+    job.join()
+
+    assertTrue(caughtCancel)
+    assertTrue("Staging dirs must be deleted on cancel", modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") })
+    assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::phonon/tokenizer.model"]?.get())
+    assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::phonon/config.yaml"]?.get())
+    assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::prompts/mina_fa.wav"]?.get())
+    assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::phonon/weights.safetensors"]?.get())
+
+    // Cross-model isolation: downloading a different modelId with identical file hashes must NOT reuse cilla-lite's cache
+    holdWeightsInRun1.set(false)
+    val otherModelPlan = ModelDownloadPlan("other-org/other-tts", "main", orderedFiles, emptyList(), ModelDownloadSelection())
+    val otherResult = manager.downloadAndValidate(otherModelPlan, null, modelsRoot)
+    assertTrue(otherResult is ModelDownloadResult.Success)
+    assertEquals(1, requestCountsByModel["other-org/other-tts::phonon/tokenizer.model"]?.get())
+    assertEquals(1, requestCountsByModel["other-org/other-tts::phonon/config.yaml"]?.get())
+    assertEquals(1, requestCountsByModel["other-org/other-tts::prompts/mina_fa.wav"]?.get())
+
+    // Run 2 for cilla-lite: previously verified 3 files are NOT re-downloaded; only weights.safetensors downloads
+    val restartProgress = mutableListOf<ModelDownloadProgress>()
+    val restartResult = manager.downloadAndValidate(cillaPlan, null, modelsRoot) { restartProgress += it }
+    assertTrue("Expected Success on restart, got $restartResult", restartResult is ModelDownloadResult.Success)
+    assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::phonon/tokenizer.model"]?.get())
+    assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::phonon/config.yaml"]?.get())
+    assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::prompts/mina_fa.wav"]?.get())
+    assertEquals(2, requestCountsByModel["mehdi-hf/cilla-lite::phonon/weights.safetensors"]?.get())
+    assertEquals(
+      3,
+      restartProgress.count { it.phaseLabel == ModelDownloadManager.VERIFIED_CACHE_HIT_PHASE_LABEL }
+    )
   }
 
   private fun startLocalServer(handler: (com.sun.net.httpserver.HttpExchange) -> Unit): HttpServer {

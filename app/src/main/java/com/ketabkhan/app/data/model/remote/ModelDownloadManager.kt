@@ -109,6 +109,9 @@ class ModelDownloadManager(
     val modelId = UUID.randomUUID().toString()
     val stagingDir = File(modelsRootDir, ".staging_$modelId")
     val targetModelDir = File(modelsRootDir, modelId)
+    val verifiedCacheRoot = File(modelsRootDir, VERIFIED_CACHE_ROOT_DIR)
+    val verifiedCacheDir = File(verifiedCacheRoot, sha256OfString("${plan.repoId}@${plan.revision}"))
+    val verifiedFiles = mutableSetOf<String>()
     var committed = false
 
     try {
@@ -122,6 +125,30 @@ class ModelDownloadManager(
         val destFile = resolveSafeChildFile(stagingDir, plannedFile.remotePath)
         val partFile = File(destFile.parentFile, "${destFile.name}.part")
         destFile.parentFile?.mkdirs()
+
+        val cachedVerifiedBytes = tryReuseVerifiedFile(
+          plannedFile = plannedFile,
+          destFile = destFile,
+          partFile = partFile,
+          verifiedCacheDir = verifiedCacheDir,
+        )
+        if (cachedVerifiedBytes != null) {
+          verifiedFiles += plannedFile.remotePath
+          completedBytesSoFar += cachedVerifiedBytes
+          onProgress(
+            ModelDownloadProgress(
+              phaseLabel = VERIFIED_CACHE_HIT_PHASE_LABEL,
+              currentFilePath = plannedFile.remotePath,
+              currentFileIndex = index + 1,
+              totalFiles = totalFiles,
+              currentFileBytes = cachedVerifiedBytes,
+              currentFileTotalBytes = plannedFile.sizeBytes,
+              totalDownloadedBytes = completedBytesSoFar,
+              totalExpectedBytes = totalExpected,
+            )
+          )
+          continue
+        }
 
         val headerSha256 = downloadSingleFileWithRetry(
           repoId = plan.repoId,
@@ -148,6 +175,7 @@ class ModelDownloadManager(
 
         val expectedSha256 = plannedFile.sha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
           ?: headerSha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
+        var verifiedSha256: String? = null
         if (expectedSha256 != null) {
           onProgress(
             ModelDownloadProgress(
@@ -163,16 +191,28 @@ class ModelDownloadManager(
           )
           val actualSha256 = computeSha256Hex(partFile)
           if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+            partFile.delete()
             throw IllegalStateException(
               "ناسازگاری هش SHA-256 در فایل «${plannedFile.remotePath}»؛ فایل ناقص یا تغییریافته است."
             )
           }
+          verifiedSha256 = actualSha256
         }
 
         if (destFile.exists()) destFile.delete()
         if (!partFile.renameTo(destFile)) {
           partFile.copyTo(destFile, overwrite = true)
           partFile.delete()
+        }
+        verifiedFiles += plannedFile.remotePath
+        if (plannedFile.sizeBytes > 0L && actualSize == plannedFile.sizeBytes) {
+          val shaToRecord = verifiedSha256 ?: computeSha256Hex(destFile)
+          persistToVerifiedCache(
+            verifiedCacheDir = verifiedCacheDir,
+            relativePath = plannedFile.remotePath,
+            sourceFile = destFile,
+            sha256Hex = shaToRecord,
+          )
         }
         completedBytesSoFar += if (plannedFile.sizeBytes > 0L) plannedFile.sizeBytes else actualSize
       }
@@ -206,12 +246,14 @@ class ModelDownloadManager(
       when (outcome) {
         is com.ketabkhan.app.data.model.ModelImportResult.Success -> {
           committed = true
+          cleanupVerifiedCache(verifiedCacheDir, verifiedCacheRoot)
           ModelDownloadResult.Success(
             manifest = outcome.manifest,
             modelDir = outcome.modelDir,
           )
         }
         is com.ketabkhan.app.data.model.ModelImportResult.Failure -> {
+          cleanupVerifiedCache(verifiedCacheDir, verifiedCacheRoot)
           ModelDownloadResult.Failure(HfTokenStore.redactToken(outcome.message, token))
         }
       }
@@ -238,6 +280,80 @@ class ModelDownloadManager(
     }
   }
 
+  private fun tryReuseVerifiedFile(
+    plannedFile: PlannedDownloadFile,
+    destFile: File,
+    partFile: File,
+    verifiedCacheDir: File,
+  ): Long? {
+    val expectedSize = plannedFile.sizeBytes
+    if (expectedSize <= 0L) return null
+    val plannedSha = plannedFile.sha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
+
+    if (destFile.isFile && destFile.length() == expectedSize && plannedSha != null) {
+      val actualSha = runCatching { computeSha256Hex(destFile) }.getOrNull()
+      if (actualSha != null && actualSha.equals(plannedSha, ignoreCase = true)) {
+        if (partFile.exists()) partFile.delete()
+        return expectedSize
+      }
+    }
+
+    if (!verifiedCacheDir.isDirectory) return null
+    val cachedFile = resolveSafeChildFile(verifiedCacheDir, plannedFile.remotePath)
+    if (!cachedFile.isFile || cachedFile.length() != expectedSize) return null
+
+    val expectedShaForCached = plannedSha ?: run {
+      val metaFile = File(cachedFile.parentFile, "${cachedFile.name}$VERIFIED_META_SUFFIX")
+      if (!metaFile.isFile) return null
+      runCatching { metaFile.readText(Charsets.UTF_8).trim() }
+        .getOrNull()
+        ?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
+        ?: return null
+    }
+
+    val cachedSha = runCatching { computeSha256Hex(cachedFile) }.getOrNull() ?: return null
+    if (!cachedSha.equals(expectedShaForCached, ignoreCase = true)) {
+      cachedFile.delete()
+      File(cachedFile.parentFile, "${cachedFile.name}$VERIFIED_META_SUFFIX").delete()
+      return null
+    }
+
+    destFile.parentFile?.mkdirs()
+    cachedFile.copyTo(destFile, overwrite = true)
+    if (partFile.exists()) partFile.delete()
+    return expectedSize
+  }
+
+  private fun persistToVerifiedCache(
+    verifiedCacheDir: File,
+    relativePath: String,
+    sourceFile: File,
+    sha256Hex: String,
+  ) {
+    runCatching {
+      val cachedFile = resolveSafeChildFile(verifiedCacheDir, relativePath)
+      cachedFile.parentFile?.mkdirs()
+      val tmpFile = File(cachedFile.parentFile, "${cachedFile.name}.tmp")
+      sourceFile.copyTo(tmpFile, overwrite = true)
+      if (cachedFile.exists()) cachedFile.delete()
+      if (!tmpFile.renameTo(cachedFile)) {
+        tmpFile.copyTo(cachedFile, overwrite = true)
+        tmpFile.delete()
+      }
+      val metaFile = File(cachedFile.parentFile, "${cachedFile.name}$VERIFIED_META_SUFFIX")
+      metaFile.writeText(sha256Hex.lowercase(), Charsets.UTF_8)
+    }
+  }
+
+  private fun cleanupVerifiedCache(verifiedCacheDir: File, verifiedCacheRoot: File) {
+    runCatching {
+      verifiedCacheDir.deleteRecursively()
+      if (verifiedCacheRoot.isDirectory && verifiedCacheRoot.listFiles().isNullOrEmpty()) {
+        verifiedCacheRoot.delete()
+      }
+    }
+  }
+
   private suspend fun downloadSingleFileWithRetry(
     repoId: String,
     revision: String,
@@ -250,11 +366,14 @@ class ModelDownloadManager(
     totalExpectedBytes: Long,
     onProgress: suspend (ModelDownloadProgress) -> Unit,
   ): String? {
-    var lastError: Throwable? = null
     val buffer = ByteArray(DOWNLOAD_BUFFER_SIZE)
+    var attempt = 1
+    var transientFailures = 0
+    var rangeResetFailures = 0
 
-    for (attempt in 1..MAX_RETRY_ATTEMPTS) {
+    while (true) {
       coroutineContext.ensureActive()
+      var usedRangeOffset = false
       try {
         val existingBytes = if (partFile.exists()) partFile.length() else 0L
         if (plannedFile.sizeBytes > 0L && existingBytes == plannedFile.sizeBytes) {
@@ -280,6 +399,7 @@ class ModelDownloadManager(
           if (partFile.exists()) partFile.delete()
           0L
         }
+        usedRangeOffset = resumeOffset > 0L
 
         client.openFileDownloadStream(
           repoId = repoId,
@@ -338,30 +458,38 @@ class ModelDownloadManager(
       } catch (e: CancellationException) {
         throw e
       } catch (e: HuggingFaceClientException) {
+        if (HuggingFaceClient.isContentRangeMismatch(e) && usedRangeOffset) {
+          partFile.delete()
+          rangeResetFailures += 1
+          if (rangeResetFailures > MAX_RANGE_RESET_ATTEMPTS) {
+            throw e
+          }
+          attempt += 1
+          continue
+        }
         if (e.httpCode == 416) {
           partFile.delete()
         }
         val isTransient = e.kind == HuggingFaceClientException.Kind.NETWORK ||
           e.kind == HuggingFaceClientException.Kind.RATE_LIMITED ||
           e.kind == HuggingFaceClientException.Kind.SERVER
-        if (!isTransient || attempt >= MAX_RETRY_ATTEMPTS) {
+        transientFailures += 1
+        if (!isTransient || transientFailures >= MAX_RETRY_ATTEMPTS) {
           throw e
         }
-        lastError = e
       } catch (t: Throwable) {
-        if (attempt >= MAX_RETRY_ATTEMPTS) {
+        transientFailures += 1
+        if (transientFailures >= MAX_RETRY_ATTEMPTS) {
           throw t
         }
-        lastError = t
       }
 
-      val delayMs = retryDelayMillisProvider(attempt).coerceAtLeast(0L)
+      val delayMs = retryDelayMillisProvider(transientFailures).coerceAtLeast(0L)
       if (delayMs > 0L) {
         delay(delayMs)
       }
+      attempt += 1
     }
-
-    throw lastError ?: IllegalStateException("دریافت فایل «${plannedFile.remotePath}» ناموفق بود.")
   }
 
   private fun resolveSafeChildFile(baseDir: File, relativePath: String): File {
@@ -379,8 +507,12 @@ class ModelDownloadManager(
 
   companion object {
     const val MAX_RETRY_ATTEMPTS = 3
+    private const val MAX_RANGE_RESET_ATTEMPTS = 3
     private const val DOWNLOAD_BUFFER_SIZE = 32 * 1024
     private const val PROGRESS_NOTIFY_STEP_BYTES = 64 * 1024L
+    private const val VERIFIED_CACHE_ROOT_DIR = ".hf_verified_cache"
+    private const val VERIFIED_META_SUFFIX = ".verified.sha256"
+    const val VERIFIED_CACHE_HIT_PHASE_LABEL = "فایل تأییدشدهٔ قبلی"
 
     fun computeSha256Hex(file: File): String {
       val digest = MessageDigest.getInstance("SHA-256")
@@ -393,6 +525,12 @@ class ModelDownloadManager(
         }
       }
       return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256OfString(value: String): String {
+      val digest = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8))
+      return digest.joinToString("") { "%02x".format(it) }
     }
   }
 }

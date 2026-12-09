@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -133,6 +134,10 @@ class ModelsUiRobolectricTest {
     // Accept license -> Import method sheet appears with Folder and ZIP options
     composeTestRule.onNodeWithTag("license_accept_button").performClick()
     ShadowLooper.idleMainLooper()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      ShadowLooper.idleMainLooper()
+      composeTestRule.onAllNodesWithTag("model_import_sheet").fetchSemanticsNodes().isNotEmpty()
+    }
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("model_import_sheet").assertIsDisplayed()

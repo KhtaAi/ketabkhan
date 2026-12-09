@@ -1359,4 +1359,41 @@ compact mini-player, and viewport synchronization rules:
    stop cleanup, sample-test exclusion, range item badge, and full-page multi-page auto-scroll
    are mandatory before release.
 
+---
+
+## 36. اعتبارسنجی Content-Range و کش فایل‌های تأییدشده (فاز ۱۹)
+Per section 0.5, Phase 19 establishes the following permanent download integrity,
+HTTP Range safety, and verified-file caching rules:
+
+1. **Strict HTTP Range & `Content-Range` Start Validation (`HuggingFaceClient`):**
+   - Whenever `resumeFromByte > 0`, the request MUST send `Range: bytes=<resumeFromByte>-`,
+     reject HTTP `200` responses (when `206` is expected), and validate the `206` `Content-Range`
+     header against `bytes <start>-<end>/<total>` verifying `start == resumeFromByte`.
+   - On any `200` override, missing/malformed `Content-Range`, or `start != resumeFromByte`
+     mismatch (such as CDN offset drift), `openWithManualRedirects` MUST throw
+     `HuggingFaceClientException(kind = Kind.SERVER, httpCode = 206, message = CONTENT_RANGE_MISMATCH_MESSAGE)`
+     and extract `totalExpectedBytes` from the `total` component of `Content-Range`.
+2. **Immediate From-Zero Fallback on `Content-Range` Mismatch (`ModelDownloadManager`):**
+   - In `downloadSingleFileWithRetry`, catching `Content-Range` mismatch MUST delete
+     `partFile`, reset `resumeOffset = 0`, increment `progress.attempt`, and immediately retry
+     from byte `0` without `Range` — executed BEFORE `retryDelayMillisProvider` and
+     independent of `MAX_RETRY_ATTEMPTS`.
+3. **Per-Model Verified Files Cache (`stagingDir` & Restart Reuse):**
+   - Completed files passing exact `sizeBytes` + `SHA-256` validation are recorded in the
+     current `stagingDir` and preserved in a model-scoped verified cache
+     (`.hf_verified_cache/<sha256(repoId@revision)>`) strictly isolated per `(repoId, revision)`
+     (never cross-model).
+   - Before downloading any file, if a matching verified file exists for that model whose exact
+     `sizeBytes` and `SHA-256` match the plan, its HTTP download is skipped and `onProgress`
+     reports `"فایل تأییدشدهٔ قبلی"`.
+   - On cancellation or failure at file `N`, `.staging_*` directories are still deleted
+     immediately, while already-verified files `1..N-1` remain reusable on retry/restart for
+     that same model, and the cache is cleaned up once the package commits or fails full
+     structural validation.
+4. **Mandatory Loopback Tests:** Loopback `HttpServer` Robolectric tests verifying `Content-Range`
+   start mismatch, HTTP `200`-on-`Range` rejection, mid-stream close + `503` + valid `Range`
+   (`attempt == 3`), cancel/restart reuse without re-downloading verified files, and cross-model
+   isolation are mandatory before release.
+
+
 

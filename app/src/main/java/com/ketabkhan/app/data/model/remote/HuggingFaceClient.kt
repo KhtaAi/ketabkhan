@@ -273,9 +273,34 @@ class HuggingFaceClient(
       }
 
       if (code == HttpURLConnection.HTTP_OK || code == HttpURLConnection.HTTP_PARTIAL) {
+        if (code == HttpURLConnection.HTTP_OK && resumeFromByte > 0L) {
+          conn.disconnect()
+          throw HuggingFaceClientException(
+            kind = HuggingFaceClientException.Kind.SERVER,
+            message = CONTENT_RANGE_MISMATCH_MESSAGE,
+            httpCode = HttpURLConnection.HTTP_PARTIAL,
+          )
+        }
         val contentLen = conn.getHeaderFieldLong("Content-Length", -1L)
         val totalExpected = if (code == HttpURLConnection.HTTP_PARTIAL) {
-          parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+          val parsedRange = parseContentRange(conn.getHeaderField("Content-Range"))
+          if (resumeFromByte > 0L && (parsedRange == null || parsedRange.start != resumeFromByte)) {
+            conn.disconnect()
+            throw HuggingFaceClientException(
+              kind = HuggingFaceClientException.Kind.SERVER,
+              message = CONTENT_RANGE_MISMATCH_MESSAGE,
+              httpCode = HttpURLConnection.HTTP_PARTIAL,
+            )
+          }
+          if (resumeFromByte == 0L && parsedRange != null && parsedRange.start != 0L) {
+            conn.disconnect()
+            throw HuggingFaceClientException(
+              kind = HuggingFaceClientException.Kind.SERVER,
+              message = CONTENT_RANGE_MISMATCH_MESSAGE,
+              httpCode = HttpURLConnection.HTTP_PARTIAL,
+            )
+          }
+          parsedRange?.total
             ?: if (contentLen >= 0L) resumeFromByte + contentLen else null
         } else {
           if (contentLen >= 0L) contentLen else null
@@ -407,17 +432,34 @@ class HuggingFaceClient(
     return null
   }
 
-  private fun parseContentRangeTotal(header: String?): Long? {
+  internal data class ParsedContentRange(
+    val start: Long,
+    val end: Long,
+    val total: Long?,
+  )
+
+  private fun parseContentRange(header: String?): ParsedContentRange? {
     if (header.isNullOrBlank()) return null
-    val slashIdx = header.lastIndexOf('/')
-    if (slashIdx < 0 || slashIdx + 1 >= header.length) return null
-    return header.substring(slashIdx + 1).trim().toLongOrNull()
+    val match = CONTENT_RANGE_REGEX.matchEntire(header) ?: return null
+    val start = match.groupValues[1].toLongOrNull() ?: return null
+    val end = match.groupValues[2].toLongOrNull() ?: return null
+    val totalToken = match.groupValues[3]
+    val total = if (totalToken == "*") {
+      null
+    } else {
+      totalToken.toLongOrNull() ?: return null
+    }
+    if (start < 0L || end < start) return null
+    if (total != null && end >= total) return null
+    return ParsedContentRange(start = start, end = end, total = total)
   }
 
   companion object {
     const val DEFAULT_BASE_URL = "https://huggingface.co"
     const val DEFAULT_REPO_ID = "mehdi-hf/cilla-mini"
     const val DEFAULT_REVISION = "main"
+    const val CONTENT_RANGE_MISMATCH_MESSAGE =
+      "نقطهٔ شروع واقعی در Content-Range با درخواست Range هم‌خوان نیست؛ دانلود این فایل از ابتدا تکرار می‌شود."
 
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 30_000
@@ -436,6 +478,14 @@ class HuggingFaceClient(
     private val REPO_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
     private val REVISION_REGEX = Regex("^[A-Za-z0-9._-]+$")
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
+    private val CONTENT_RANGE_REGEX = Regex("^\\s*bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)\\s*$", RegexOption.IGNORE_CASE)
+
+    fun isContentRangeMismatch(error: Throwable?): Boolean {
+      return error is HuggingFaceClientException &&
+        error.kind == HuggingFaceClientException.Kind.SERVER &&
+        error.httpCode == HttpURLConnection.HTTP_PARTIAL &&
+        error.message == CONTENT_RANGE_MISMATCH_MESSAGE
+    }
 
     fun parseRepoId(rawInput: String): String {
       val trimmed = rawInput.trim()
