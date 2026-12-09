@@ -129,5 +129,81 @@ class PersianSpeechNormalizerTest {
     assertEquals("", PersianSpeechNormalizer.normalize("،؛:.؟!…«»\"'()[]{}–—-/\\*•"))
     assertEquals("", PersianSpeechNormalizer.normalize("\u200C\u200B\u2066\u2069   "))
     assertEquals("", PersianSpeechNormalizer.normalize("٪"))
+    assertEquals(emptyList<SpokenSegment>(), PersianSpeechNormalizer.toSpokenSegments("،؛:.؟!…«»\"'()[]{}–—-/\\*•"))
+  }
+
+  @Test
+  fun `toSpokenSegments emits 300ms pauses for comma semicolon colon and 450ms for spaced or edge dashes and ellipsis`() {
+    val commaSegments = PersianSpeechNormalizer.toSpokenSegments("نخست، دوم؛ سوم: چهارم.")
+    assertEquals(
+      listOf(
+        SpokenSegment("نخست", PersianSpeechNormalizer.CLAUSE_PAUSE_MS),
+        SpokenSegment("دوم", PersianSpeechNormalizer.CLAUSE_PAUSE_MS),
+        SpokenSegment("سوم", PersianSpeechNormalizer.CLAUSE_PAUSE_MS),
+        SpokenSegment("چهارم", 0L),
+      ),
+      commaSegments,
+    )
+
+    val dashAndEllipsis = PersianSpeechNormalizer.toSpokenSegments("آغاز — میانه… پایان؟")
+    assertEquals(
+      listOf(
+        SpokenSegment("آغاز", PersianSpeechNormalizer.PARENTHETICAL_PAUSE_MS),
+        SpokenSegment("میانه", PersianSpeechNormalizer.PARENTHETICAL_PAUSE_MS),
+        SpokenSegment("پایان", 0L),
+      ),
+      dashAndEllipsis,
+    )
+  }
+
+  @Test
+  fun `spaceless dashes between digits or letters convert to single space without segment pauses`() {
+    assertEquals(
+      listOf(SpokenSegment("هزار و دویست و نود و نه هزار و سیصد", 0L)),
+      PersianSpeechNormalizer.toSpokenSegments("۱۲۹۹-۱۳۰۰"),
+    )
+    assertEquals(
+      listOf(SpokenSegment("خوب بد", 0L)),
+      PersianSpeechNormalizer.toSpokenSegments("خوب-بد"),
+    )
+  }
+
+  @Test
+  fun `strips healthy and mirrored reference marks before number conversion and strips edge pauses while max-merging consecutive pauses`() {
+    val withMirrored = PersianSpeechNormalizer.toSpokenSegments(
+      "- از [11[ تجربه ]2] و (۳( تا )۴) و [۵] رسید؛ ... پایان!"
+    )
+    assertEquals(
+      listOf(
+        SpokenSegment("از تجربه و تا و رسید", PersianSpeechNormalizer.PARENTHETICAL_PAUSE_MS),
+        SpokenSegment("پایان", 0L),
+      ),
+      withMirrored,
+    )
+    val joined = withMirrored.joinToString(" ") { it.spokenText }
+    assertFalse(joined.contains("یازده"))
+    assertFalse(joined.contains("دو"))
+    assertFalse(joined.contains("سه"))
+    assertFalse(joined.contains("چهار"))
+    assertFalse(joined.contains("پنج"))
+    assertEquals(0L, withMirrored.last().pauseAfterMs)
+  }
+
+  @Test
+  fun `handles realistic Persian sentence with comma, parenthetical dashes, and mirrored reference mark accurately`() {
+    val sample = "در بسیاری از داستان های اساطیری و تاریخی، قهرمانان - موسی و عیسی تا کوروش و گیلگمش- حکایت و روایتی از [11[ تجربه نزدیگ به مرگ"
+    val segments = PersianSpeechNormalizer.toSpokenSegments(sample)
+    assertEquals(
+      listOf(
+        SpokenSegment("در بسیاری از داستان های اساطیری و تاریخی", 300L),
+        SpokenSegment("قهرمانان", 450L),
+        SpokenSegment("موسی و عیسی تا کوروش و گیلگمش", 450L),
+        SpokenSegment("حکایت و روایتی از تجربه نزدیگ به مرگ", 0L),
+      ),
+      segments,
+    )
+    val joined = PersianSpeechNormalizer.normalize(sample)
+    assertFalse(joined.contains("یازده"))
+    assertEquals(joined, PersianSpeechNormalizer.normalize(joined))
   }
 }

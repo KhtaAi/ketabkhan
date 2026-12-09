@@ -1,6 +1,7 @@
 package com.ketabkhan.app.ui.models
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -79,6 +81,7 @@ fun ModelDownloadSheet(
   onRememberTokenChange: (Boolean) -> Unit,
   onClearSavedToken: () -> Unit,
   onSelectionChange: (ModelDownloadSelection) -> Unit,
+  onIncompatibleAckChange: (Boolean) -> Unit = {},
   onFetchFileTree: () -> Unit,
   onConfirmDownload: () -> Unit,
   onDismiss: () -> Unit,
@@ -382,6 +385,8 @@ fun ModelDownloadSheet(
           availableSpaceBytes = state.availableSpaceBytes,
           requiredSpaceBytes = state.requiredSpaceBytes,
           hasEnoughSpace = state.hasEnoughSpace,
+          incompatibleAcknowledged = state.incompatibleCheckpointAcknowledged,
+          onIncompatibleAckChange = onIncompatibleAckChange,
         )
       }
 
@@ -397,11 +402,17 @@ fun ModelDownloadSheet(
             .testTag("hf_cancel_download_sheet_button"),
         )
 
+        val needsIncompatibleAck =
+          state.downloadPlan != null &&
+            state.downloadPlan.selectedFiles.isNotEmpty() &&
+            !state.downloadPlan.hasPhononCompatibleCheckpoint
+
         val canConfirmDownload =
           state.downloadPlan != null &&
             state.downloadPlan.selectedFiles.isNotEmpty() &&
             state.hasEnoughSpace &&
-            !state.isFetchingTree
+            !state.isFetchingTree &&
+            (!needsIncompatibleAck || state.incompatibleCheckpointAcknowledged)
 
         Button(
           onClick = onConfirmDownload,
@@ -459,6 +470,8 @@ private fun DownloadPlanPreviewCard(
   availableSpaceBytes: Long,
   requiredSpaceBytes: Long,
   hasEnoughSpace: Boolean,
+  incompatibleAcknowledged: Boolean,
+  onIncompatibleAckChange: (Boolean) -> Unit,
 ) {
   Card(
     shape = RoundedCornerShape(18.dp),
@@ -543,6 +556,56 @@ private fun DownloadPlanPreviewCard(
           color = MaterialTheme.colorScheme.error,
           modifier = Modifier.testTag("hf_plan_missing_warning"),
         )
+      }
+
+      if (plan.selectedFiles.isNotEmpty() && !plan.hasPhononCompatibleCheckpoint) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+          modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
+            .testTag("hf_phonon_incompat_warning"),
+        ) {
+          Row(
+            modifier = Modifier.padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              imageVector = Icons.Default.WarningAmber,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.secondary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "این مخزن ساختار سازگار با Phonon (config.json + tokenizer.json + وزن‌ها + صداها در یک پوشه) ندارد؛ دانلود و ثبت مدل انجام می‌شود ولی موتور صوتی نیتیو نمی‌تواند آن را برای خواندن صوتی استفاده کند.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.weight(1f),
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Checkbox(
+            checked = incompatibleAcknowledged,
+            onCheckedChange = onIncompatibleAckChange,
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("hf_phonon_incompat_ack_checkbox"),
+          )
+          Text(
+            text = "می‌پذیرم که این مدل برای خواندن صوتی قابل استفاده نخواهد بود",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+          )
+        }
       }
 
       if (!hasEnoughSpace) {

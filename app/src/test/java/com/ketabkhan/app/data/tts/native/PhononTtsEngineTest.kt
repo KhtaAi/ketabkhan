@@ -564,20 +564,97 @@ class PhononTtsEngineTest {
     val events = engine.synthesizeSentence(rawDisplaySentence).toList()
     assertTrue(events.any { it is TtsSynthesisEvent.Completed })
 
-    assertEquals(1, fakeBinding.speakTextCalls.size)
-    val spokenSentToNative = fakeBinding.speakTextCalls[0]
     assertEquals(
-      "در سال هزار و دویست و نود و نه رضاخان شصت درصد به تهران رفت صفحهی پانزدهمین",
-      spokenSentToNative,
+      listOf(
+        "در سال هزار و دویست و نود و نه",
+        "رضاخان شصت درصد به تهران رفت",
+        "صفحهی پانزدهمین",
+      ),
+      fakeBinding.speakTextCalls,
     )
-    assertFalse(spokenSentToNative.any { it in '0'..'9' || it in '۰'..'۹' || it in '٠'..'٩' })
-    assertFalse(spokenSentToNative.contains('\u200C'))
-    assertFalse(spokenSentToNative.contains('،'))
-    assertFalse(spokenSentToNative.contains('«'))
-    assertFalse(spokenSentToNative.contains('٪'))
+    val audioChunks = events.filterIsInstance<TtsSynthesisEvent.AudioChunk>().map { it.chunk }
+    val expectedSilenceSamples = (300L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
+    val silenceChunks = audioChunks.filter { chunk ->
+      chunk.pcm16Mono.size == expectedSilenceSamples && chunk.pcm16Mono.all { it == 0.toShort() }
+    }
+    assertEquals(2, silenceChunks.size)
+
+    val combinedSpoken = fakeBinding.speakTextCalls.joinToString(" ")
+    assertFalse(combinedSpoken.any { it in '0'..'9' || it in '۰'..'۹' || it in '٠'..'٩' })
+    assertFalse(combinedSpoken.contains('\u200C'))
+    assertFalse(combinedSpoken.contains('،'))
+    assertFalse(combinedSpoken.contains('«'))
+    assertFalse(combinedSpoken.contains('٪'))
 
     // Manifest metadata stays completely untouched
     assertEquals(originalManifest.displayName, repo.activeModel.value?.displayName)
     assertEquals(originalManifest.checkpointRelativePath, repo.activeModel.value?.checkpointRelativePath)
+  }
+
+  @Test
+  fun `synthesizeSentence splits pauses into separate pttsSpeak calls, inserts exact silence chunks, strips mirrored refs, and aggregates real benchmarks`() = runBlocking {
+    val modelsRoot = tempFolder.newFolder("models_root_phase18_segments")
+    val zipBytes = buildValidPhononZipBytes()
+
+    val importer = ModelImporter(
+      context = context,
+      validator = ModelPackageValidator(minWeightsSizeBytes = 64L),
+      availableSpaceProvider = { 2_000_000_000L },
+    )
+    val repo = TtsModelRepository(context, importer, modelsRoot)
+    repo.acceptLicense()
+    val outcome = repo.importFromZipStream(
+      zipStreamProvider = { ByteArrayInputStream(zipBytes) },
+      zipDisplayName = "cilla-mini.zip",
+      zipFileSizeBytes = zipBytes.size.toLong(),
+    )
+    assertTrue("Import failed: $outcome", outcome is ModelRepositoryImportOutcome.Success)
+
+    val fakeBinding = FakePhononNativeInterface(supportFaLanguage = false)
+    PhononLibraryLocator.setTestBinding(fakeBinding)
+    val engine = PhononTtsEngine(context, repo, bindingProvider = { fakeBinding })
+
+    val sample = "در بسیاری از داستان های اساطیری و تاریخی، قهرمانان - موسی و عیسی تا کوروش و گیلگمش- حکایت و روایتی از [11[ تجربه نزدیگ به مرگ"
+    val events = engine.synthesizeSentence(sample).toList()
+    assertTrue(events.any { it is TtsSynthesisEvent.Completed })
+
+    // Verify 4 pttsSpeak calls with clean spoken Persian text and no "یازده" or brackets
+    assertEquals(
+      listOf(
+        "در بسیاری از داستان های اساطیری و تاریخی",
+        "قهرمانان",
+        "موسی و عیسی تا کوروش و گیلگمش",
+        "حکایت و روایتی از تجربه نزدیگ به مرگ",
+      ),
+      fakeBinding.speakTextCalls,
+    )
+    assertFalse(fakeBinding.speakTextCalls.joinToString(" ").contains("یازده"))
+
+    // Verify exact ordering: [speech1 (2 chunks), silence 300ms, speech2 (2 chunks), silence 450ms, speech3 (2 chunks), silence 450ms, speech4 (2 chunks)]
+    val chunks = events.filterIsInstance<TtsSynthesisEvent.AudioChunk>().map { it.chunk }
+    assertEquals(11, chunks.size)
+    val silence300Samples = (300L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
+    val silence450Samples = (450L * TTS_SAMPLE_RATE_HZ / 1000L).toInt()
+    assertEquals(silence300Samples, chunks[2].pcm16Mono.size)
+    assertTrue(chunks[2].pcm16Mono.all { it == 0.toShort() })
+    assertEquals(silence450Samples, chunks[5].pcm16Mono.size)
+    assertTrue(chunks[5].pcm16Mono.all { it == 0.toShort() })
+    assertEquals(silence450Samples, chunks[8].pcm16Mono.size)
+    assertTrue(chunks[8].pcm16Mono.all { it == 0.toShort() })
+
+    // Verify authentic benchmark aggregation across the 4 native calls
+    val bench = engine.lastBenchmarkResult
+    assertNotNull(bench)
+    assertEquals(8, bench!!.frames)
+    assertEquals(1920L, bench.samples)
+    assertEquals(15.0, bench.ttfaMs, 0.01)
+    assertEquals(160.0, bench.totalMs, 0.01)
+
+    // Verify punctuation/reference-only input produces Completed with zero native calls
+    fakeBinding.speakTextCalls.clear()
+    val refOnlyEvents = engine.synthesizeSentence("[11[ ... — ،").toList()
+    assertEquals(1, refOnlyEvents.size)
+    assertTrue(refOnlyEvents[0] is TtsSynthesisEvent.Completed)
+    assertEquals(0, fakeBinding.speakTextCalls.size)
   }
 }

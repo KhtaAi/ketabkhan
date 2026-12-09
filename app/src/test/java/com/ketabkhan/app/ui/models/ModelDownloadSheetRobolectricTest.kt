@@ -2,6 +2,7 @@ package com.ketabkhan.app.ui.models
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -67,14 +68,14 @@ class ModelDownloadSheetRobolectricTest {
     val observedAuth = AtomicReference<String?>(null)
 
     val weightsBytes = buildSafetensorsBytes(320, """{"proj":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}""")
-    val tokenizerBytes = byteArrayOf(1, 2, 3, 4, 5)
-    val configBytes = "sample_rate: 24000\n".toByteArray(Charsets.UTF_8)
+    val tokenizerBytes = """{"version":"1.0"}""".toByteArray(Charsets.UTF_8)
+    val configBytes = """{"model_type":"phonon"}""".toByteArray(Charsets.UTF_8)
     val wavBytes = buildRiffWavBytes()
     val files = mapOf(
       "phonon/model.safetensors" to weightsBytes,
-      "phonon/tokenizer.model" to tokenizerBytes,
-      "phonon/config.yaml" to configBytes,
-      "prompts/sara.wav" to wavBytes,
+      "phonon/tokenizer.json" to tokenizerBytes,
+      "phonon/config.json" to configBytes,
+      "phonon/voices/sara.wav" to wavBytes,
       "samples/extra.wav" to wavBytes,
       "infer.py" to "print(1)\n".toByteArray(),
     )
@@ -178,6 +179,8 @@ class ModelDownloadSheetRobolectricTest {
 
     composeTestRule.onNodeWithTag("hf_download_plan_card").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("hf_plan_summary_text").assertTextContains("۴ فایل منتخب", substring = true)
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_warning").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_ack_checkbox").assertDoesNotExist()
     assertNull("Remember switch was OFF so token must not be persisted", tokenStore.loadSavedToken())
     assertEquals("Bearer $secretToken", observedAuth.get())
 
@@ -203,9 +206,9 @@ class ModelDownloadSheetRobolectricTest {
     val weightsBytes = buildSafetensorsBytes(320, """{"proj":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}""")
     val files = mapOf(
       "phonon/model.safetensors" to weightsBytes,
-      "phonon/tokenizer.model" to byteArrayOf(1, 2, 3),
-      "phonon/config.yaml" to "sample_rate: 24000\n".toByteArray(),
-      "prompts/sara.wav" to buildRiffWavBytes(),
+      "phonon/tokenizer.json" to """{"version":"1.0"}""".toByteArray(),
+      "phonon/config.json" to """{"model_type":"phonon"}""".toByteArray(),
+      "phonon/voices/sara.wav" to buildRiffWavBytes(),
     )
     val treeJson = buildTreeJsonFromFiles(files)
 
@@ -244,6 +247,125 @@ class ModelDownloadSheetRobolectricTest {
     composeTestRule.onNodeWithTag("hf_insufficient_space_banner").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("hf_confirm_download_button").performScrollTo().assertIsNotEnabled()
     assertTrue(modelRepo.models.value.isEmpty())
+  }
+
+  @Test
+  fun `ModelDownloadSheet shows incompatibility warning banner and gates confirm button until checkbox toggled`() {
+    val weightsBytes = buildSafetensorsBytes(320, """{"proj":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}""")
+    val cillaLiteFiles = mapOf(
+      "model.safetensors" to weightsBytes,
+      "tokenizer.model" to byteArrayOf(1, 2, 3, 4),
+      "config.yaml" to "sample_rate: 24000\n".toByteArray(Charsets.UTF_8),
+      "prompts/mina.wav" to buildRiffWavBytes(),
+    )
+    val treeJson = buildTreeJsonFromFiles(cillaLiteFiles)
+
+    val server = startLocalServer { exchange ->
+      val payload = treeJson.toByteArray(Charsets.UTF_8)
+      exchange.sendResponseHeaders(200, payload.size.toLong())
+      exchange.responseBody.use { it.write(payload) }
+    }
+
+    val modelsRoot = tempFolder.newFolder("ui_hf_incompat_gate")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 128L), availableSpaceProvider = { 1_000_000_000L })
+    val modelRepo = TtsModelRepository(context, importer, modelsRoot) { 1_000_000_000L }
+    kotlinx.coroutines.runBlocking { modelRepo.acceptLicense() }
+
+    val tokenStore = HfTokenStore(context).also { it.clearSavedToken() }
+    val viewModel = ModelsViewModel(modelRepo, client, tokenStore)
+
+    composeTestRule.setContent {
+      KetabkhanTheme {
+        ModelsScreen(viewModel = viewModel, onNavigateBack = {})
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("download_hf_empty_button").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("hf_fetch_files_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      ShadowLooper.idleMainLooper()
+      viewModel.uiState.value.hfDownload.downloadPlan != null
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_warning")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .assertTextContains("موتور صوتی نیتیو نمی‌تواند آن را برای خواندن صوتی استفاده کند", substring = true)
+
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_ack_checkbox")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .assertIsOff()
+
+    composeTestRule.onNodeWithTag("hf_confirm_download_button")
+      .performScrollTo()
+      .assertIsNotEnabled()
+
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_ack_checkbox")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_ack_checkbox").assertIsOn()
+    composeTestRule.onNodeWithTag("hf_confirm_download_button")
+      .performScrollTo()
+      .assertIsEnabled()
+  }
+
+  @Test
+  fun `ModelDownloadSheet hides incompatibility warning banner and ack checkbox for compatible cilla-mini repo`() {
+    val weightsBytes = buildSafetensorsBytes(320, """{"proj":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}}""")
+    val cillaMiniFiles = mapOf(
+      "config.yaml" to "sample_rate: 24000\n".toByteArray(Charsets.UTF_8),
+      "tokenizer.model" to byteArrayOf(1, 2, 3),
+      "phonon/model/config.json" to """{"model_type":"phonon"}""".toByteArray(Charsets.UTF_8),
+      "phonon/model/tokenizer.json" to """{"version":"1.0"}""".toByteArray(Charsets.UTF_8),
+      "phonon/model/model.safetensors" to weightsBytes,
+      "phonon/model/voices/mina.safetensors" to weightsBytes,
+    )
+    val treeJson = buildTreeJsonFromFiles(cillaMiniFiles)
+
+    val server = startLocalServer { exchange ->
+      val payload = treeJson.toByteArray(Charsets.UTF_8)
+      exchange.sendResponseHeaders(200, payload.size.toLong())
+      exchange.responseBody.use { it.write(payload) }
+    }
+
+    val modelsRoot = tempFolder.newFolder("ui_hf_compatible_no_warning")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 128L), availableSpaceProvider = { 1_000_000_000L })
+    val modelRepo = TtsModelRepository(context, importer, modelsRoot) { 1_000_000_000L }
+    kotlinx.coroutines.runBlocking { modelRepo.acceptLicense() }
+
+    val tokenStore = HfTokenStore(context).also { it.clearSavedToken() }
+    val viewModel = ModelsViewModel(modelRepo, client, tokenStore)
+
+    composeTestRule.setContent {
+      KetabkhanTheme {
+        ModelsScreen(viewModel = viewModel, onNavigateBack = {})
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("download_hf_empty_button").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("hf_fetch_files_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      ShadowLooper.idleMainLooper()
+      viewModel.uiState.value.hfDownload.downloadPlan != null
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("hf_download_plan_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_warning").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("hf_phonon_incompat_ack_checkbox").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("hf_confirm_download_button").performScrollTo().assertIsEnabled()
   }
 
   private fun startLocalServer(handler: (com.sun.net.httpserver.HttpExchange) -> Unit): HttpServer {

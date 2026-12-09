@@ -24,6 +24,7 @@ import com.ketabkhan.app.domain.diagnostics.DiagnosticsSnapshot
 import com.ketabkhan.app.domain.diagnostics.FontWeightDiagnostics
 import com.ketabkhan.app.domain.diagnostics.InstallStatusKind
 import com.ketabkhan.app.domain.diagnostics.NativeEngineDiagnostics
+import com.ketabkhan.app.domain.text.PersianDigits
 import com.ketabkhan.app.ui.screens.LibraryScreen
 import com.ketabkhan.app.ui.screens.LibraryViewModel
 import com.ketabkhan.app.ui.theme.KetabkhanTheme
@@ -114,7 +115,7 @@ class DiagnosticsRobolectricTest {
     assertTrue(report.contains("arm64-v8a (اصلی)"))
     assertTrue(report.contains("به‌روزرسانی روی نصب قبلی"))
     assertTrue(report.contains("وزیرمتن معمولی"))
-    assertTrue(report.contains("۶"))
+    assertTrue(report.contains(PersianDigits.formatInt(CURRENT_EXTRACTION_SCHEMA_VERSION)))
     assertTrue(report.contains("phonon/model"))
     assertTrue(report.contains("۳"))
     assertTrue(report.contains("en، none"))

@@ -40,6 +40,10 @@ object PersianTextCleaner {
   private val bulletStartRegex = Regex("^(?:[•●▪◦\\-*]|\\d+[.)\\-]|[۰-۹]+[.)\\-])\\s+.*")
   private val sentenceEndChars = setOf('.', '؟', '?', '!', '…', ':', '»', '"', '؛')
   private val digitsRegex = Regex("[0-9۰-۹٠-٩]+")
+  private val mirroredBracketOpenRegex = Regex("\\[([0-9۰-۹٠-٩]+)\\[")
+  private val mirroredBracketCloseRegex = Regex("\\]([0-9۰-۹٠-٩]+)\\]")
+  private val mirroredParenOpenRegex = Regex("\\(([0-9۰-۹٠-٩]+)\\(")
+  private val mirroredParenCloseRegex = Regex("\\)([0-9۰-۹٠-٩]+)\\)")
 
   fun cleanInline(raw: String): String {
     return cleanInlineWithMetrics(raw).text
@@ -54,6 +58,7 @@ object PersianTextCleaner {
     }
     var text = normalizeCharacters(raw)
     text = fixUnpairedGuillemets(text)
+    text = repairMirroredReferences(text)
     val ligatureRepair = PersianLigatureRestorer.restore(
       text = text,
       hasGlyphInversionSignal = hasGlyphInversionSignal,
@@ -197,6 +202,14 @@ object PersianTextCleaner {
       }
     }
     return String(chars)
+  }
+
+  private fun repairMirroredReferences(raw: String): String {
+    var text = mirroredBracketOpenRegex.replace(raw, "[$1]")
+    text = mirroredBracketCloseRegex.replace(text, "[$1]")
+    text = mirroredParenOpenRegex.replace(text, "($1)")
+    text = mirroredParenCloseRegex.replace(text, "($1)")
+    return text
   }
 
   private fun fixSpacingAndPunctuation(raw: String): String {
@@ -347,6 +360,7 @@ object PersianTextCleaner {
     var text = raw.trim()
     if (text.isEmpty()) return ""
     text = fixUnpairedGuillemets(text)
+    text = repairMirroredReferences(text)
     val ligatureResult = PersianLigatureRestorer.restore(text)
     text = ligatureResult.text
     text = fixSpacingAndPunctuation(text)

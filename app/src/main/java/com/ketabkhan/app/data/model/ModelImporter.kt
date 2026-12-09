@@ -469,7 +469,11 @@ class ModelImporter(
       voices = voices,
       importedAtMillis = System.currentTimeMillis(),
       validationStatus = ModelValidationStatus.VALID,
-      validationMessage = null,
+      validationMessage = if (resolvedCheckpointRelativePath == null) {
+        PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE
+      } else {
+        null
+      },
       importSource = importSource,
       sourceRepoId = sourceRepoId,
       sourceRevision = sourceRevision,
@@ -612,6 +616,8 @@ class ModelImporter(
     const val MAX_IMPORT_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L // 2 GB cap
     const val SPACE_SAFETY_MARGIN_BYTES = 16L * 1024L * 1024L // 16 MB safety margin
     const val DEFAULT_MIN_REQUIRED_FREE_BYTES = 64L * 1024L * 1024L // 64 MB when source size unknown
+    const val PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE =
+      "ساختار بسته معتبر است ولی چک‌پوینت Phonon (config.json + tokenizer.json + وزن‌ها + صداها در یک پوشه) یافت نشد؛ موتور صوتی نیتیو نمی‌تواند این مدل را برای خواندن صوتی بارگذاری کند. مدل سازگار (مانند mehdi-hf/cilla-mini) انتخاب یا بستهٔ دارای پوشهٔ phonon/model وارد کنید."
 
     fun isUnsafeZipEntryName(entryName: String): Boolean {
       if (entryName.isBlank()) return true

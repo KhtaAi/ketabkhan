@@ -1,6 +1,6 @@
 package com.ketabkhan.app.data.pdf
 
-const val CURRENT_EXTRACTION_SCHEMA_VERSION = 6
+const val CURRENT_EXTRACTION_SCHEMA_VERSION = 7
 
 enum class PdfQualityStatus {
   OK,

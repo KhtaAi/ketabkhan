@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -310,6 +311,7 @@ fun ModelsScreen(
       onRememberTokenChange = { viewModel.onHfRememberTokenChanged(it) },
       onClearSavedToken = { viewModel.clearSavedHfToken() },
       onSelectionChange = { viewModel.onHfSelectionChanged(it) },
+      onIncompatibleAckChange = { viewModel.onHfIncompatibleAckChanged(it) },
       onFetchFileTree = { viewModel.fetchHuggingFaceFileTree() },
       onConfirmDownload = { viewModel.confirmAndStartHuggingFaceDownload() },
       onDismiss = { viewModel.dismissDownloadSheet() },
@@ -553,6 +555,24 @@ private fun ModelManifestCard(
           val revSuffix = model.sourceRevision?.let { " ($it)" }.orEmpty()
           ModelMetaChip(label = "${model.sourceRepoId}$revSuffix")
         }
+        val incompatMessage = model.validationMessage
+        if (model.checkpointRelativePath.isNullOrBlank() && !incompatMessage.isNullOrBlank()) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+            modifier = Modifier
+              .semantics(mergeDescendants = true) {}
+              .testTag("model_phonon_incompat_chip_${model.id}"),
+          ) {
+            Text(
+              text = "ناسازگار با موتور Phonon",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
+        }
       }
 
       if (model.voices.isNotEmpty()) {
@@ -578,6 +598,16 @@ private fun ModelManifestCard(
             )
           }
         }
+      }
+
+      val validationWarning = model.validationMessage
+      if (model.checkpointRelativePath.isNullOrBlank() && !validationWarning.isNullOrBlank()) {
+        Text(
+          text = validationWarning,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+          modifier = Modifier.testTag("model_phonon_incompat_message_${model.id}"),
+        )
       }
 
       if (isActive) {

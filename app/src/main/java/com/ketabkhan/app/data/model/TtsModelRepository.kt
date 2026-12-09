@@ -310,8 +310,16 @@ class TtsModelRepository(
         val checkpointResolution = ModelCheckpointResolver.resolve(packageRoot)
         val resolvedCheckpointRel = (checkpointResolution as? ModelCheckpointResolver.ResolutionResult.Found)?.relativePath
 
+        val resolvedCheckpoint = resolvedCheckpointRel ?: result.manifest.checkpointRelativePath
+        val resolvedValidationMsg = if (resolvedCheckpoint != null) {
+          null
+        } else {
+          result.manifest.validationMessage ?: ModelImporter.PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE
+        }
+
         val manifest = result.manifest.copy(
-          checkpointRelativePath = resolvedCheckpointRel ?: result.manifest.checkpointRelativePath,
+          checkpointRelativePath = resolvedCheckpoint,
+          validationMessage = resolvedValidationMsg,
           licenseAcceptedAtMillis = snapshot.licenseAcceptedAtMillis ?: licenseAcceptedAtMillis,
         )
         val perModelManifestFile = File(result.modelDir, MANIFEST_FILE_NAME)
@@ -343,9 +351,22 @@ class TtsModelRepository(
     var updated = manifest
     if (updated.checkpointRelativePath.isNullOrBlank()) {
       val packageRoot = ModelCheckpointResolver.resolvePackageRoot(modelDir)
-      val resolution = ModelCheckpointResolver.resolve(packageRoot)
-      if (resolution is ModelCheckpointResolver.ResolutionResult.Found) {
-        updated = updated.copy(checkpointRelativePath = resolution.relativePath)
+      when (val resolution = ModelCheckpointResolver.resolve(packageRoot)) {
+        is ModelCheckpointResolver.ResolutionResult.Found -> {
+          updated = updated.copy(
+            checkpointRelativePath = resolution.relativePath,
+            validationMessage = if (updated.validationMessage == ModelImporter.PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE) {
+              null
+            } else {
+              updated.validationMessage
+            },
+          )
+        }
+        is ModelCheckpointResolver.ResolutionResult.NotFound -> {
+          if (updated.validationMessage.isNullOrBlank()) {
+            updated = updated.copy(validationMessage = ModelImporter.PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE)
+          }
+        }
       }
     }
 

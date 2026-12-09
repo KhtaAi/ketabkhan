@@ -58,18 +58,36 @@ object BidiDirectionIsolator {
     return isolateReferenceMarks(formatted)
   }
 
+  private val mirroredBracketOpenRegex = Regex("\\[([0-9۰-۹٠-٩]+)\\[")
+  private val mirroredBracketCloseRegex = Regex("\\]([0-9۰-۹٠-٩]+)\\]")
+  private val mirroredParenOpenRegex = Regex("\\(([0-9۰-۹٠-٩]+)\\(")
+  private val mirroredParenCloseRegex = Regex("\\)([0-9۰-۹٠-٩]+)\\)")
+  private val healthyReferenceRegex = Regex("(\\[[0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+\\))")
+
+  fun normalizeMirroredReferencesForDisplay(text: String): String {
+    if (text.isBlank()) return text
+    var normalized = mirroredBracketOpenRegex.replace(text, "[$1]")
+    normalized = mirroredBracketCloseRegex.replace(normalized, "[$1]")
+    normalized = mirroredParenOpenRegex.replace(normalized, "($1)")
+    normalized = mirroredParenCloseRegex.replace(normalized, "($1)")
+    return normalized
+  }
+
   fun isolateReferenceMarks(text: String): String {
     if (text.isBlank()) return text
-    val refRegex = Regex("(\\[[0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+\\))")
-    return refRegex.replace(text) { match ->
-      val ref = match.value
-      if (ref.contains(LRI)) ref else "$LRI$ref$PDI"
+    val normalized = normalizeMirroredReferencesForDisplay(text)
+    return healthyReferenceRegex.replace(normalized) { match ->
+      val start = match.range.first
+      val end = match.range.last + 1
+      val alreadyWrapped = start > 0 && normalized[start - 1] == LRI &&
+        end < normalized.length && normalized[end] == PDI
+      if (alreadyWrapped) match.value else "$LRI${match.value}$PDI"
     }
   }
 
   /**
    * Formats multi-paragraph plain/raw page text for RTL presentation, wrapping any Latin-only
-   * paragraphs as well as embedded Latin spans in LRI/PDI isolates.
+   * paragraphs as well as embedded Latin spans and reference marks in LRI/PDI isolates.
    */
   fun formatMultilineForDisplay(text: String): String {
     if (text.isBlank()) return text
@@ -80,9 +98,9 @@ object BidiDirectionIsolator {
       if (trimmed.isEmpty()) {
         line
       } else if (classifyBlockLanguage(trimmed) == BlockLanguage.LATIN) {
-        "$LRI$line$PDI"
+        if (trimmed.startsWith(LRI) && trimmed.endsWith(PDI)) line else "$LRI$line$PDI"
       } else {
-        isolateEmbeddedLtr(line)
+        isolateReferenceMarks(isolateEmbeddedLtr(line))
       }
     }
   }

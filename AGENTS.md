@@ -1088,7 +1088,8 @@ the following mandatory security, reliability, and hygiene rules:
    resume where supported, up to 3 backoff retries for transient failures, `keepScreenOn`
    protection during active transfer, and instant coroutine cancellation. Any abort,
    error, or cancellation MUST immediately delete all `.staging_*` and `.part`
-   temporary artifacts.
+   temporary artifacts (while allowing immediate salvage of verified files and valid
+   `.part` prefixes into the managed single-active `.resume_cache` per Section 37).
 5. **Mandatory Size, SHA-256 & Structural Verification:** Every downloaded LFS/linked
    file MUST match its expected size and SHA-256 digest (when provided by Hugging
    Face metadata or `X-Linked-ETag`), and the complete staged directory MUST pass
@@ -1249,7 +1250,11 @@ boundary rules:
    - hamza forms (`أ/إ/ٱ → ا`, `ؤ → و`, `ئ → ی`, standalone `ء` removed) and
      `هٔ`/`ۀ → هی` are normalized deterministically and idempotently;
    - sentences normalizing to an empty string MUST take the existing empty-sentence
-     fast path (`TtsSynthesisEvent.Completed` with zero native calls).
+     fast path (`TtsSynthesisEvent.Completed` with zero native calls);
+   - per Phase 18 (section 35), `toSpokenSegments` partitions spoken output into
+     pause-annotated segments (`300` ms clause / `450` ms parenthetical-ellipsis)
+     only at the synthesis boundary while keeping `normalize()` space-joined and
+     idempotent.
 2. **Strict Separation From Display Text & Extraction Cache:** `PersianSpeechNormalizer`
    MUST run ONLY at the TTS synthesis boundary inside `PhononTtsEngine.synthesizeSentence`.
    Visible reader text, PDF extraction/cleaning pipelines, `BookRepository`,
@@ -1361,6 +1366,51 @@ compact mini-player, and viewport synchronization rules:
 
 ---
 
+## 35. مکث‌های واجی جمله‌ای، سکوت معترضه و حذف/ترمیم ارجاع آینه‌ای (فاز ۱۸)
+Per section 0.5, Phase 18 establishes the following permanent prosodic pause,
+mirrored-reference hardening, and schema v7 invariants:
+
+1. **Segmented Spoken Output & Prosodic Pauses (`PersianSpeechNormalizer.toSpokenSegments`):**
+   - Clause punctuation (`،`, `؛`, `:`) emits `CLAUSE_PAUSE_MS = 300L` ms; parenthetical
+     or edge dashes (`-`, `–`, `—` with at least one adjacent space or at text edge)
+     and ellipsis (`…`, `...`) emit `PARENTHETICAL_PAUSE_MS = 450L` ms; trailing
+     sentence terminators (`.`, `؟`, `?`, `!`) strip without intra-sentence pause;
+     spaceless digit-to-digit and letter-to-letter dashes collapse to a single space
+     with zero pause.
+   - Edge pauses (leading or trailing) MUST be stripped so final spoken segments emit
+     `pauseAfterMs = 0L`, and consecutive pauses MUST merge via `max(...)`.
+   - `PersianSpeechNormalizer.normalize()` MUST join segments with single spaces and
+     remain strictly idempotent.
+2. **Synthesis-Boundary Silence Buffers (`PhononTtsEngine.synthesizeSentence`):**
+   - Non-empty segments from `toSpokenSegments` MUST be synthesized sequentially via
+     `pttsSpeak` using the same native handle and selected voice, emitting mono
+     `24kHz` zero-sample `TtsAudioChunk` silence buffers (`pauseAfterMs * 24000 / 1000`)
+     strictly between consecutive spoken segments, checking coroutine cancellation
+     between segments, failing cleanly on any segment failure, and aggregating genuine
+     benchmark results (`frames` sum, `samples` sum, first `ttfaMs`, `totalMs` sum).
+   - Empty or punctuation/reference-only inputs emit `TtsSynthesisEvent.Completed`
+     with zero native calls; `ReadingPlaybackController` and other engines stay untouched.
+3. **Healthy & Mirrored Reference Stripping Before Number-to-Words:**
+   - Both `ReadingPlanBuilder.stripReferenceMarksForTts` and `PersianSpeechNormalizer`
+     MUST strip healthy (`[n]`, `(n)`) and mirrored (`[n[`, `]n]`, `(n(`, `)n)`) numeric
+     reference marks BEFORE any digit-to-word expansion so footnote numbers are never
+     vocalized, even on older cached books.
+4. **Cleaner Repair, Display Hardening, and Cache Schema v7:**
+   - `PersianTextCleaner` repairs `[N[` → `[N]`, `]N]` → `[N]`, `(N(` → `(N)`, `)N)` → `(N)`
+     in both `cleanInlineWithMetrics` and `finalizeParagraphSpacing` immediately after
+     character normalization and guillemet repair without touching non-reference brackets.
+   - `BidiDirectionIsolator` normalizes mirrored reference shapes in display-only strings
+     before idempotent `LRI`/`PDI` isolation in `isolateReferenceMarks`, `formatForDisplay`,
+     and `formatMultilineForDisplay` without mutating cached logical block text.
+   - `CURRENT_EXTRACTION_SCHEMA_VERSION` MUST be `7` so pre-v7 books show the
+     re-extraction banner (`needsReextraction`) and upgrade cleanly via `reextractBook`.
+5. **Mandatory Unit & Robolectric Verification:** Unit tests covering segmented pauses,
+   user sample sentence, cleaner repair, display isolation idempotence, reading-plan
+   reference stripping, and Robolectric tests verifying multi-segment `pttsSpeak`,
+   silence chunks, aggregated benchmarks, and schema v6→v7 upgrade are mandatory.
+
+---
+
 ## 36. اعتبارسنجی Content-Range و کش فایل‌های تأییدشده (فاز ۱۹)
 Per section 0.5, Phase 19 establishes the following permanent download integrity,
 HTTP Range safety, and verified-file caching rules:
@@ -1394,6 +1444,81 @@ HTTP Range safety, and verified-file caching rules:
    start mismatch, HTTP `200`-on-`Range` rejection, mid-stream close + `503` + valid `Range`
    (`attempt == 3`), cancel/restart reuse without re-downloading verified files, and cross-model
    isolation are mandatory before release.
+
+---
+
+## 37. کش ازسرگیری دانلود بین نشست‌ها (فاز ۲۰)
+Per section 0.5, Phase 20 establishes the following permanent cross-session download resume
+cache, salvage, pruning, and Phase 19 `Content-Range` continuity rules:
+
+1. **Managed Single-Active Resume Cache Directory & Manifest (`modelsRootDir/.resume_cache`):**
+   - `ModelDownloadManager` MUST store resumable download artifacts strictly inside app-private
+     storage under `.resume_cache/<sanitizedRepoId>__<revision>`, preserving relative file paths
+     and writing `resume_manifest.json` (`repoId`, `revision`, and entries `{ relativePath, sizeBytes, sha256, verified, savedAtMillis }`).
+   - `TtsModelRepository.deleteModel` MUST NOT touch `.resume_cache` when deleting installed models.
+2. **Cancel vs Failure Salvage & Staging Cleanup:**
+   - On `CancellationException`, before deleting `.staging_*`, verified files matching planned
+     `sizeBytes` and `SHA-256` MUST be moved (`renameTo` with fallback) into `.resume_cache` as
+     `verified = true`, and any in-progress `.part` with `0 < len < planned.sizeBytes` MUST be
+     moved into `.resume_cache` as `verified = false` with exact `sizeBytes = len`.
+   - On non-cancel failures (e.g., SHA-256 mismatch or HTTP error), ONLY previously verified files
+     before the failing file may be salvaged as `verified = true`; the failing file's `.part` and
+     `.staging_*` / `targetModelDir` MUST be deleted cleanly.
+   - `ModelsViewModel` MUST surface cancellation as `"دانلود مدل لغو شد؛ پیشرفت دانلود برای ادامهٔ بعدی نگه داشته شد."`
+     without leaking tokens.
+3. **Cross-Session Preload, Cleanup, Repo-Switch Pruning & Phase 19 Validity:**
+   - At the start of `downloadAndValidate`, resume cache directories belonging to OTHER
+     `repoId`/`revision` pairs MUST be pruned immediately so at most one active resume cache exists.
+   - When the active cache matches `plan.repoId` and `plan.revision`, matching `verified = true`
+     files are moved back into `stagingDir`, skip HTTP download, and report `"فایل تأییدشدهٔ قبلی"`;
+     matching `verified = false` `.part` files are moved into `stagingDir` so HTTP `Range` resumes
+     from their byte offset under Phase 19 `Content-Range` start-validation and from-zero fallback.
+   - Mismatched cache entries are deleted immediately; once a download commits (`Success`) or fails
+     full package validation (`Failure`), that repo/revision's `.resume_cache` is removed.
+4. **Mandatory Cross-Session Resume Verification:** Loopback Robolectric tests verifying
+   cancel salvage (`verified = true` small files + `verified = false` `.part`), cross-session
+   zero-request verified skip + `Range` `.part` continuation, SHA-256 failure salvage boundary,
+   and cross-repo pruning are mandatory.
+
+---
+
+## 38. تشخیص سازگاری Phonon و پیام‌رسانی شفاف (فاز ۲۱)
+Per section 0.5, Phase 21 establishes the following permanent pre-download compatibility
+detection, user-acknowledgement gating, manifest migration, and card disclosure rules:
+
+1. **Pure Tree-Based Pre-Download Compatibility Detection (`ModelDownloadPlan` / `ModelDownloadPlanner`):**
+   - `ModelDownloadPlan.hasPhononCompatibleCheckpoint` MUST be computed purely from
+     `HuggingFaceTreeEntry` paths without touching the filesystem, reproducing
+     `ModelCheckpointResolver` rules across candidate folders (root, `phonon/model`, `phonon`,
+     `model`, and any path up to depth 3): direct `.safetensors` weights + config JSON +
+     tokenizer JSON in the same directory plus a voices subfolder (`voices`/`voice`/`prompts`/`prompt`/`audio`/`wav`/`wavs`, depth <= 2) containing at least one reference audio file or `.safetensors` voice embedding.
+2. **Pre-Download Warning Banner & Explicit Acknowledgement Gate (`ModelDownloadSheet` / `ModelsViewModel`):**
+   - When `plan.selectedFiles.isNotEmpty() && !plan.hasPhononCompatibleCheckpoint`,
+     `ModelDownloadSheet` MUST display the warning banner (`hf_phonon_incompat_warning`) and
+     an explicit acknowledgement checkbox (`hf_phonon_incompat_ack_checkbox`, default OFF);
+     downloading an incompatible repository is allowed ONLY after the user checks this gate
+     (`hf_confirm_download_button` stays disabled until checked, and `ModelsViewModel` resets the
+     gate on repo/revision/selection changes or new tree fetches).
+   - Compatible repositories (e.g., `mehdi-hf/cilla-mini`) MUST NOT display the warning banner or
+     acknowledgement checkbox.
+3. **Validator vs Resolver Separation, Manifest Warning & Incremental Load Migration:**
+   - `ModelPackageValidator` (§26) remains the sole authority for archive/package validity
+     (`ModelValidationStatus.VALID`), and `ModelCheckpointResolver` (§30) remains the sole
+     authority for native Phonon loadability (`checkpointRelativePath`).
+   - In `ModelImporter.finalizeValidatedPackage`, when package validation succeeds but
+     `ModelCheckpointResolver` returns `NotFound`, `validationStatus` MUST remain `VALID`,
+     `checkpointRelativePath` MUST remain `null`, and `validationMessage` MUST record the
+     actionable Persian incompatibility explanation (`PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE`).
+   - In `TtsModelRepository.migrateManifestOnLoad`, legacy manifests with blank
+     `checkpointRelativePath` and `NotFound` resolution and blank `validationMessage` MUST receive
+     and persist `PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE` on load without re-downloading.
+4. **Model Card Disclosure & Mandatory Tests:**
+   - When `checkpointRelativePath` is null/blank and `validationMessage` is non-blank,
+     `ModelsScreen.ModelManifestCard` MUST display the amber chip `model_phonon_incompat_chip_<id>`
+     («ناسازگار با موتور Phonon») and render `validationMessage` beneath reference voices.
+   - Unit and Robolectric tests covering `cilla-mini` / `cilla-lite` / flat-root tree detection,
+     incompatible download gate vs compatible no-warning UI, incompatible ZIP import + card chip,
+     and legacy manifest migration on `loadModels` are mandatory.
 
 
 

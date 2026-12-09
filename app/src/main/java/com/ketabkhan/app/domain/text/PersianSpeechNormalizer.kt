@@ -1,12 +1,17 @@
 package com.ketabkhan.app.domain.text
 
+data class SpokenSegment(
+  val spokenText: String,
+  val pauseAfterMs: Long = 0L,
+)
+
 /**
  * Pure Kotlin, deterministic spoken-form normalizer applied strictly at the Phonon TTS
  * synthesis boundary (never modifying display text, extraction cache, or ReadingItem.spokenText).
  *
- * Converts cleaned Persian sentences into pure spoken words so Phonon running with language
- * code `none` (and no Persian G2P) never vocalizes punctuation, enclosures, ZWNJ, diacritics,
- * raw digits, or hamza forms as gibberish phonemes.
+ * Converts cleaned Persian sentences into pure spoken words (and prosodic pause segments) so
+ * Phonon running with language code `none` (and no Persian G2P) never vocalizes punctuation,
+ * enclosures, ZWNJ, diacritics, raw digits, reference brackets, or hamza forms as gibberish phonemes.
  *
  * Guarantees:
  * - Zero Android / network / ML dependencies
@@ -14,6 +19,12 @@ package com.ketabkhan.app.domain.text
  * - Output contains only Persian letters, Latin letters (untouched), and single ASCII spaces
  */
 object PersianSpeechNormalizer {
+
+  const val CLAUSE_PAUSE_MS = 300L
+  const val PARENTHETICAL_PAUSE_MS = 450L
+
+  private const val PAUSE_CLAUSE_MARKER = '\uE001'
+  private const val PAUSE_PARENTHETICAL_MARKER = '\uE002'
 
   private val units = arrayOf(
     "", "یک", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه",
@@ -42,40 +53,68 @@ object PersianSpeechNormalizer {
   private val diacriticsAndTatweelRegex = Regex(
     "[\\u0640\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]"
   )
+  private val privateUseRegex = Regex("[\\uE000-\\uF8FF]")
   private val whitespaceRegex = Regex("[\\s\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]+")
 
+  // Strip both healthy ([11], (11)) and mirrored ([11[, ]11], (11(, )11)) reference marks before digit expansion
+  private val referenceMarkRegex = Regex(
+    "\\[[0-9]+(?:\\]|\\[)|\\][0-9]+\\]|\\([0-9]+(?:\\)|\\()|\\)[0-9]+\\)"
+  )
   private val thousandsSeparatorRegex = Regex("(?<=[0-9])\\u066C(?=[0-9])")
   private val percentAfterNumberRegex = Regex("(?<=[0-9])[ \\t]*[%٪]")
   private val negativePrefixRegex = Regex("(?:(?<=^)|(?<=[\\s(\\[«\"':،؛]))[-−](?=[0-9])")
+  private val spacelessDigitDashRegex = Regex("(?<=[0-9])[-–—]+(?=[0-9])")
+  private val spacelessLetterDashRegex = Regex("(?<=[\\u0621-\\u06D5a-zA-Z])[-–—]+(?=[\\u0621-\\u06D5a-zA-Z])")
   private val slashDateOrFractionRegex = Regex("(?<![0-9])[0-9]+(?:/[0-9]+)+(?![0-9])")
   private val decimalRegex = Regex("(?<![0-9])([0-9]+)[٫.]([0-9]+)(?![0-9])")
   private val ordinalRegex = Regex("(?<![0-9])([0-9]+)(مین|م)(?![\\u0621-\\u06D5a-zA-Z0-9])")
   private val cardinalRegex = Regex("[0-9]+")
+  private val ellipsisPauseRegex = Regex("\\u2026|\\.{2,}")
+  private val clausePauseRegex = Regex("[،؛:]")
   private val multiSpaceRegex = Regex(" {2,}")
 
   fun normalize(input: String): String {
-    if (input.isBlank()) return ""
+    val segments = toSpokenSegments(input)
+    if (segments.isEmpty()) return ""
+    return segments.joinToString(" ") { it.spokenText }
+  }
+
+  fun toSpokenSegments(input: String): List<SpokenSegment> {
+    if (input.isBlank()) return emptyList()
 
     // 1. Handle هٔ (U+0647 + U+0654) and precomposed ۀ (U+06C0) BEFORE stripping combining marks
     var text = normalizeHamzaAndArabicLetters(input)
 
-    // 2. Remove ZWNJ, zero-width chars, bidi isolates (LRI/PDI/...), tatweel, and Arabic diacritics
+    // 2. Remove ZWNJ, zero-width chars, bidi isolates (LRI/PDI/...), tatweel, diacritics, and any PUA sentinels
     text = zeroWidthAndBidiRegex.replace(text, "")
     text = diacriticsAndTatweelRegex.replace(text, "")
+    text = privateUseRegex.replace(text, "")
 
     // 3. Normalize whitespace and digits (Persian/Arabic/ASCII -> ASCII 0..9 internally)
     text = whitespaceRegex.replace(text, " ").trim()
-    if (text.isEmpty()) return ""
+    if (text.isEmpty()) return emptyList()
     text = foldDigitsToAscii(text)
 
-    // 4. Normalize Arabic thousands separator between digits and percentage symbols after numbers
+    // 4. Strip healthy and mirrored reference marks BEFORE number-to-words conversion
+    text = referenceMarkRegex.replace(text, " ")
+    text = whitespaceRegex.replace(text, " ").trim()
+    if (text.isEmpty()) return emptyList()
+
+    // 5. Normalize Arabic thousands separator between digits and percentage symbols after numbers
     text = thousandsSeparatorRegex.replace(text, "")
     text = percentAfterNumberRegex.replace(text, " درصد ")
 
-    // 5. Handle negative sign immediately preceding a number (excluding range hyphens like 1299-1300)
+    // 6. Handle negative sign immediately preceding a number (excluding range hyphens like 1299-1300)
     text = negativePrefixRegex.replace(text, " منفی ")
 
-    // 6. Convert slash-separated numeric sequences (e.g., 1399/02/15 -> each part as spoken words)
+    // 7. Convert spaceless dashes between digits or letters into spaces (no pause)
+    text = spacelessDigitDashRegex.replace(text, " ")
+    text = spacelessLetterDashRegex.replace(text, " ")
+
+    // 8. Mark parenthetical/edge dashes (-, –, — with adjacent whitespace or at edge of text) as 450ms pauses
+    text = replaceDashesWithPauseMarkers(text)
+
+    // 9. Convert slash-separated numeric sequences (e.g., 1399/02/15 -> each part as spoken words)
     text = slashDateOrFractionRegex.replace(text) { match ->
       val spokenParts = match.value.split('/').map { part ->
         digitsToPersianWords(part)
@@ -83,7 +122,7 @@ object PersianSpeechNormalizer {
       " ${spokenParts.joinToString(" ")} "
     }
 
-    // 7. Convert decimals (3٫14 or 3.14 -> سه ممیز چهارده) before stripping periods
+    // 10. Convert decimals (3٫14 or 3.14 -> سه ممیز چهارده) BEFORE stripping/marking dots
     text = decimalRegex.replace(text) { match ->
       val intPart = digitsToPersianWords(match.groupValues[1])
       val fracRaw = match.groupValues[2]
@@ -91,30 +130,107 @@ object PersianSpeechNormalizer {
       " $intPart ممیز $fracPart "
     }
 
-    // 8. Convert ordinals attached to numbers (15مین -> پانزدهمین, 3م -> سوم)
+    // 11. Convert ordinals attached to numbers (15مین -> پانزدهمین, 3م -> سوم)
     text = ordinalRegex.replace(text) { match ->
       val cardinal = digitsToPersianWords(match.groupValues[1])
       val suffix = match.groupValues[2]
       " ${toOrdinalPersianWords(cardinal, suffix)} "
     }
 
-    // 9. Convert all remaining cardinal numbers to Persian words
+    // 12. Convert all remaining cardinal numbers to Persian words
     text = cardinalRegex.replace(text) { match ->
       " ${digitsToPersianWords(match.value)} "
     }
 
-    // 10. Replace any non-letter symbol/punctuation with space (preserving Persian & untouched Latin letters)
-    val cleaned = buildString(text.length) {
-      for (ch in text) {
-        if (isAllowedSpokenChar(ch)) {
-          append(ch)
-        } else {
-          append(' ')
+    // 13. Mark ellipsis (…, ...) as 450ms pause and clause punctuation (،, ؛, :) as 300ms pause
+    text = ellipsisPauseRegex.replace(text, " $PAUSE_PARENTHETICAL_MARKER ")
+    text = clausePauseRegex.replace(text, " $PAUSE_CLAUSE_MARKER ")
+
+    // 14. Split into spoken text runs and merge consecutive/edge pauses
+    return buildSegmentsFromMarkedText(text)
+  }
+
+  private fun replaceDashesWithPauseMarkers(input: String): String {
+    if (!input.any { it == '-' || it == '–' || it == '—' }) return input
+    val sb = StringBuilder(input.length + 8)
+    var i = 0
+    while (i < input.length) {
+      val ch = input[i]
+      if (ch == '-' || ch == '–' || ch == '—') {
+        val start = i
+        while (i < input.length && (input[i] == '-' || input[i] == '–' || input[i] == '—')) {
+          i++
         }
+        val atStart = start == 0
+        val atEnd = i == input.length
+        val hasLeftSpace = start > 0 && input[start - 1].isWhitespace()
+        val hasRightSpace = i < input.length && input[i].isWhitespace()
+        if (atStart || atEnd || hasLeftSpace || hasRightSpace) {
+          sb.append(' ').append(PAUSE_PARENTHETICAL_MARKER).append(' ')
+        } else {
+          sb.append(' ')
+        }
+      } else {
+        sb.append(ch)
+        i++
+      }
+    }
+    return sb.toString()
+  }
+
+  private fun buildSegmentsFromMarkedText(marked: String): List<SpokenSegment> {
+    val spokenParts = mutableListOf<String>()
+    val pendingPauseAfterPart = mutableListOf<Long>()
+    val currentBuf = StringBuilder()
+
+    fun cleanChunk(raw: String): String {
+      if (raw.isBlank()) return ""
+      val filtered = buildString(raw.length) {
+        for (c in raw) {
+          append(if (isAllowedSpokenChar(c)) c else ' ')
+        }
+      }
+      return multiSpaceRegex.replace(filtered, " ").trim()
+    }
+
+    for (ch in marked) {
+      val markerPause = when (ch) {
+        PAUSE_CLAUSE_MARKER -> CLAUSE_PAUSE_MS
+        PAUSE_PARENTHETICAL_MARKER -> PARENTHETICAL_PAUSE_MS
+        else -> 0L
+      }
+      if (markerPause > 0L) {
+        val cleaned = cleanChunk(currentBuf.toString())
+        currentBuf.setLength(0)
+        if (cleaned.isNotEmpty()) {
+          spokenParts.add(cleaned)
+          pendingPauseAfterPart.add(markerPause)
+        } else if (spokenParts.isNotEmpty()) {
+          // Merge consecutive pauses when an empty punctuation-only span sits between markers
+          val lastIdx = pendingPauseAfterPart.lastIndex
+          pendingPauseAfterPart[lastIdx] = maxOf(pendingPauseAfterPart[lastIdx], markerPause)
+        }
+        // Leading pause before the first non-empty spoken part is ignored (edge pause removal)
+      } else {
+        currentBuf.append(ch)
       }
     }
 
-    return multiSpaceRegex.replace(cleaned, " ").trim()
+    val tailCleaned = cleanChunk(currentBuf.toString())
+    if (tailCleaned.isNotEmpty()) {
+      spokenParts.add(tailCleaned)
+      pendingPauseAfterPart.add(0L)
+    } else if (pendingPauseAfterPart.isNotEmpty()) {
+      // Strip trailing edge pause after the final non-empty spoken segment
+      pendingPauseAfterPart[pendingPauseAfterPart.lastIndex] = 0L
+    }
+
+    if (spokenParts.isEmpty()) return emptyList()
+
+    return spokenParts.mapIndexed { idx, text ->
+      val pause = if (idx == spokenParts.lastIndex) 0L else pendingPauseAfterPart[idx]
+      SpokenSegment(spokenText = text, pauseAfterMs = pause)
+    }
   }
 
   fun numberToPersianWords(value: Long): String {

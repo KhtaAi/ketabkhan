@@ -45,6 +45,7 @@ data class HfDownloadSheetState(
   val availableSpaceBytes: Long = 0L,
   val requiredSpaceBytes: Long = 0L,
   val hasEnoughSpace: Boolean = true,
+  val incompatibleCheckpointAcknowledged: Boolean = false,
   val errorMessage: String? = null,
   val statusMessage: String? = null,
 )
@@ -230,6 +231,7 @@ class ModelsViewModel(
         repoInput = value,
         discoveredEntries = null,
         downloadPlan = null,
+        incompatibleCheckpointAcknowledged = false,
         errorMessage = null,
       )
     )
@@ -241,6 +243,7 @@ class ModelsViewModel(
         revisionInput = value,
         discoveredEntries = null,
         downloadPlan = null,
+        incompatibleCheckpointAcknowledged = false,
         errorMessage = null,
       )
     )
@@ -324,6 +327,15 @@ class ModelsViewModel(
     )
   }
 
+  fun onHfIncompatibleAckChanged(acknowledged: Boolean) {
+    _uiState.value = _uiState.value.copy(
+      hfDownload = _uiState.value.hfDownload.copy(
+        incompatibleCheckpointAcknowledged = acknowledged,
+        errorMessage = null,
+      )
+    )
+  }
+
   fun onHfSelectionChanged(selection: ModelDownloadSelection) {
     val current = _uiState.value.hfDownload
     val existingEntries = current.discoveredEntries
@@ -343,6 +355,7 @@ class ModelsViewModel(
           availableSpaceBytes = space.first,
           requiredSpaceBytes = space.second,
           hasEnoughSpace = space.third,
+          incompatibleCheckpointAcknowledged = false,
           errorMessage = null,
         )
       )
@@ -423,6 +436,7 @@ class ModelsViewModel(
           availableSpaceBytes = space.first,
           requiredSpaceBytes = space.second,
           hasEnoughSpace = space.third,
+          incompatibleCheckpointAcknowledged = false,
           errorMessage = null,
           statusMessage = null,
         )
@@ -449,6 +463,15 @@ class ModelsViewModel(
       _uiState.value = _uiState.value.copy(
         hfDownload = current.copy(
           errorMessage = "هیچ فایلی برای دانلود انتخاب نشده است. فیلتر اجزا را بررسی کنید."
+        )
+      )
+      return
+    }
+
+    if (!plan.hasPhononCompatibleCheckpoint && !current.incompatibleCheckpointAcknowledged) {
+      _uiState.value = _uiState.value.copy(
+        hfDownload = current.copy(
+          errorMessage = "برای دانلود مخزن فاقد چک‌پوینت Phonon، ابتدا تیک تأیید ریسک را روشن کنید."
         )
       )
       return
@@ -541,7 +564,7 @@ class ModelsViewModel(
         _uiState.value = _uiState.value.copy(
           isDownloading = false,
           downloadProgress = null,
-          statusMessage = "دانلود مدل لغو شد و فایل‌های نیمه‌کاره پاک شدند.",
+          statusMessage = "دانلود مدل لغو شد؛ پیشرفت دانلود برای ادامهٔ بعدی نگه داشته شد.",
         )
       } finally {
         activeDownloadJob = null

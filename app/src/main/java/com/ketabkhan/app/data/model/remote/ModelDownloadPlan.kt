@@ -34,6 +34,7 @@ data class ModelDownloadPlan(
   val excludedFiles: List<PlannedDownloadFile>,
   val selection: ModelDownloadSelection,
   val fallbackRootWeightsApplied: Boolean = false,
+  val hasPhononCompatibleCheckpoint: Boolean = false,
 ) {
   val totalSelectedBytes: Long
     get() = selectedFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
@@ -121,6 +122,8 @@ object ModelDownloadPlanner {
       }
     }
 
+    val phononCompatible = hasPhononCompatibleCheckpoint(entries)
+
     return ModelDownloadPlan(
       repoId = repoId,
       revision = revision,
@@ -128,7 +131,91 @@ object ModelDownloadPlanner {
       excludedFiles = excluded.sortedBy { it.remotePath },
       selection = selection,
       fallbackRootWeightsApplied = usedRootWeightsFallback,
+      hasPhononCompatibleCheckpoint = phononCompatible,
     )
+  }
+
+  private data class TreeFileInfo(
+    val dirSegments: List<String>,
+    val fileName: String,
+  )
+
+  private val VOICE_SUBDIR_NAMES = setOf(
+    "voices",
+    "voice",
+    "prompts",
+    "prompt",
+    "audio",
+    "wav",
+    "wavs",
+  )
+
+  private val VOICE_ASSET_EXTENSIONS = setOf(
+    "wav",
+    "mp3",
+    "flac",
+    "ogg",
+    "m4a",
+    "opus",
+    "safetensors",
+  )
+
+  /**
+   * Pure tree-level reproduction of [com.ketabkhan.app.data.model.ModelCheckpointResolver]
+   * without touching the filesystem: checks root, `phonon/model`, `phonon`, `model`, and any
+   * folder up to depth 3 for direct `.safetensors` weights + config JSON + tokenizer JSON +
+   * a voices subfolder (up to depth 2) with at least one audio or `.safetensors` voice asset.
+   */
+  fun hasPhononCompatibleCheckpoint(entries: List<HuggingFaceTreeEntry>): Boolean {
+    val parsedFiles = entries.mapNotNull { entry ->
+      if (!HuggingFaceClient.isSafeRelativePath(entry.path)) return@mapNotNull null
+      val rawSegments = entry.path.trimStart('/').split('/').filter { it.isNotEmpty() }
+      if (rawSegments.isEmpty()) return@mapNotNull null
+      if (rawSegments.any { it.startsWith(".") || it == "__MACOSX" }) return@mapNotNull null
+      val lowerSegments = rawSegments.map { it.lowercase() }
+      TreeFileInfo(
+        dirSegments = lowerSegments.dropLast(1),
+        fileName = lowerSegments.last(),
+      )
+    }
+    if (parsedFiles.isEmpty()) return false
+
+    val filesByDir = parsedFiles.groupBy { it.dirSegments }
+    val candidateDirs = linkedSetOf<List<String>>()
+    candidateDirs.add(emptyList())
+    candidateDirs.add(listOf("phonon", "model"))
+    candidateDirs.add(listOf("phonon"))
+    candidateDirs.add(listOf("model"))
+    for (file in parsedFiles) {
+      if (file.dirSegments.size <= 3) {
+        candidateDirs.add(file.dirSegments)
+      }
+    }
+
+    return candidateDirs.any { candidateDir ->
+      val directFiles = filesByDir[candidateDir].orEmpty()
+      if (directFiles.isEmpty()) return@any false
+      val hasWeights = directFiles.any { it.fileName.endsWith(".safetensors") }
+      if (!hasWeights) return@any false
+      val hasConfigJson = directFiles.any { file ->
+        file.fileName == "config.json" ||
+          (file.fileName.endsWith(".json") && file.fileName.contains("config") && !file.fileName.contains("tokenizer"))
+      }
+      if (!hasConfigJson) return@any false
+      val hasTokenizerJson = directFiles.any { file ->
+        file.fileName == "tokenizer.json" ||
+          (file.fileName.endsWith(".json") && file.fileName.contains("tokenizer") && !file.fileName.contains("config"))
+      }
+      if (!hasTokenizerJson) return@any false
+
+      parsedFiles.any { entry ->
+        val depthDiff = entry.dirSegments.size - candidateDir.size
+        depthDiff in 1..3 &&
+          entry.dirSegments.subList(0, candidateDir.size) == candidateDir &&
+          entry.dirSegments[candidateDir.size] in VOICE_SUBDIR_NAMES &&
+          entry.fileName.substringAfterLast('.', "") in VOICE_ASSET_EXTENSIONS
+      }
+    }
   }
 
   fun classifyPath(path: String): DownloadFileCategory {

@@ -32,4 +32,23 @@ class BidiDirectionIsolatorTest {
     // Idempotent if called again
     assertEquals(mixedDisplay, BidiDirectionIsolator.formatForDisplay(mixedDisplay, BlockLanguage.MIXED))
   }
+
+  @Test
+  fun `repairs mirrored reference marks in display output only without mutating stored text and remains idempotent`() {
+    val storedCachedText = "روایتی از [11[ تجربه و ]2] و (۳( و )4) است."
+    val displayBlock = BidiDirectionIsolator.formatForDisplay(storedCachedText, BlockLanguage.PERSIAN)
+    assertTrue(displayBlock.contains("\u2066[11]\u2069"))
+    assertTrue(displayBlock.contains("\u2066[2]\u2069"))
+    assertTrue(displayBlock.contains("\u2066(۳)\u2069"))
+    assertTrue(displayBlock.contains("\u2066(4)\u2069"))
+    assertFalse(displayBlock.contains("[11["))
+    // Original stored string remains untouched
+    assertTrue(storedCachedText.contains("[11["))
+    // Idempotent on second display formatting pass
+    assertEquals(displayBlock, BidiDirectionIsolator.formatForDisplay(displayBlock, BlockLanguage.PERSIAN))
+
+    val multilineDisplay = BidiDirectionIsolator.formatMultilineForDisplay("بند نخست از [11[ تجربه")
+    assertTrue(multilineDisplay.contains("\u2066[11]\u2069"))
+    assertEquals(multilineDisplay, BidiDirectionIsolator.formatMultilineForDisplay(multilineDisplay))
+  }
 }

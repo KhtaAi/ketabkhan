@@ -387,6 +387,9 @@ object ReadingPlanBuilder {
 
   private fun stripReferenceMarksForTts(text: String): String {
     if (text.isBlank()) return text
-    return Regex("(\\[[0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+\\))").replace(text, "").replace(Regex("\\s{2,}"), " ").trim()
+    return Regex("\\[[0-9۰-۹٠-٩]+[\\]\\[]|\\][0-9۰-۹٠-٩]+\\]|\\([0-9۰-۹٠-٩]+[\\)\\(]|\\)[0-9۰-۹٠-٩]+\\)")
+      .replace(text, " ")
+      .replace(Regex("\\s{2,}"), " ")
+      .trim()
   }
 }

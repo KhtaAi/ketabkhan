@@ -229,4 +229,47 @@ class ReadingPlanBuilderTest {
     assertTrue(latinEnabledPlan.items.any { it.sourceBlockId.startsWith("p1_latin") })
     assertTrue(latinEnabledPlan.items.any { it.spokenText.contains("from the author.") })
   }
+
+  @Test
+  fun `strips both healthy and mirrored reference marks from body and footnote spokenText`() {
+    val pages = listOf(
+      ExtractedPage(
+        pageNumber = 1,
+        cleanedText = "...",
+        rawText = "...",
+        isEmpty = false,
+        charCount = 80,
+        blocks = listOf(
+          DocumentBlock(
+            id = "p1_body",
+            type = DocumentBlockType.BODY_PARAGRAPH,
+            text = "روایتی از [11[ تجربه و ]2] نمونه و (۳( یا )4) و [5] کتاب است.",
+          ),
+          DocumentBlock(
+            id = "p1_fn",
+            type = DocumentBlockType.FOOTNOTE,
+            text = "[11[ توضیح پاورقی اول.",
+          ),
+        ),
+      )
+    )
+
+    val plan = ReadingPlanBuilder.build(
+      pages = pages,
+      startPage = 1,
+      endPage = 1,
+      settings = ReadingSettings(readFootnotes = true),
+    )
+
+    assertEquals(2, plan.items.size)
+    val bodySpoken = plan.items[0].spokenText
+    assertEquals("روایتی از تجربه و نمونه و یا و کتاب است.", bodySpoken)
+    assertFalse(bodySpoken.contains("11"))
+    assertFalse(bodySpoken.contains('['))
+    assertFalse(bodySpoken.contains(']'))
+
+    val fnSpoken = plan.items[1].spokenText
+    assertEquals("توضیح پاورقی اول.", fnSpoken)
+    assertFalse(fnSpoken.contains("11"))
+  }
 }

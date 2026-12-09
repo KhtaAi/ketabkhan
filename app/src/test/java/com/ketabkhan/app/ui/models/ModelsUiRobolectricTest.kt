@@ -14,7 +14,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.ketabkhan.app.data.model.ModelImporter
+import com.ketabkhan.app.data.model.ModelManifest
+import com.ketabkhan.app.data.model.ModelManifestJson
 import com.ketabkhan.app.data.model.ModelPackageValidator
+import com.ketabkhan.app.data.model.ModelRepositoryImportOutcome
+import com.ketabkhan.app.data.model.ModelValidationStatus
+import com.ketabkhan.app.data.model.ModelVoiceAsset
+import com.ketabkhan.app.data.model.ModelsIndexSnapshot
 import com.ketabkhan.app.data.model.TtsModelRepository
 import com.ketabkhan.app.data.pdf.BookRepository
 import com.ketabkhan.app.data.pdf.ImportOutcome
@@ -34,6 +40,9 @@ import java.nio.ByteOrder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -246,6 +255,125 @@ class ModelsUiRobolectricTest {
     composeTestRule.onNodeWithTag("tts_unavailable_reason").assertTextContains("آماده", substring = true)
     composeTestRule.onNodeWithTag("tts_unavailable_reason").assertTextContains("مرحلهٔ بعد", substring = true)
     composeTestRule.onNodeWithTag("tts_footer_open_models_button").assertDoesNotExist()
+  }
+
+  @Test
+  fun `importing valid ZIP without Phonon checkpoint populates validationMessage and shows amber chip on card`() {
+    val modelsRoot = tempFolder.newFolder("ui_incompat_zip_models")
+    val importer = ModelImporter(
+      context = context,
+      validator = ModelPackageValidator(minWeightsSizeBytes = 128L),
+      availableSpaceProvider = { 1_000_000_000L },
+    )
+    val modelRepo = TtsModelRepository(context, importer, modelsRoot)
+    val outcome = runBlocking {
+      modelRepo.acceptLicense()
+      val zip = buildMinimalModelZip("cilla_lite_zip", listOf("mina.wav"))
+      modelRepo.importFromZipStream({ ByteArrayInputStream(zip) }, "cilla_lite_zip.zip", zip.size.toLong())
+    }
+    assertTrue(outcome is ModelRepositoryImportOutcome.Success)
+    val manifest = (outcome as ModelRepositoryImportOutcome.Success).manifest
+    assertEquals(ModelValidationStatus.VALID, manifest.validationStatus)
+    assertNull(manifest.checkpointRelativePath)
+    assertEquals(ModelImporter.PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE, manifest.validationMessage)
+
+    val viewModel = ModelsViewModel(modelRepo)
+    composeTestRule.setContent {
+      KetabkhanTheme {
+        ModelsScreen(viewModel = viewModel, onNavigateBack = {})
+      }
+    }
+    ShadowLooper.idleMainLooper()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("model_card_${manifest.id}").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("model_phonon_incompat_chip_${manifest.id}")
+      .assertIsDisplayed()
+      .assertTextContains("ناسازگار با موتور Phonon")
+    composeTestRule.onNodeWithTag("model_phonon_incompat_message_${manifest.id}")
+      .assertIsDisplayed()
+      .assertTextContains("چک‌پوینت Phonon", substring = true)
+  }
+
+  @Test
+  fun `loadModels migrates legacy incompatible manifest with blank validationMessage without redownload`() {
+    val modelsRoot = tempFolder.newFolder("ui_legacy_migration")
+    val legacyId = "legacy-cilla-lite-1"
+    val modelDir = File(modelsRoot, legacyId)
+    val packageDir = File(modelDir, "package").apply { mkdirs() }
+    val headerJson = """{"layer":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}""".toByteArray(Charsets.UTF_8)
+    val weights = ByteArray(256).apply {
+      val lenBytes = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(headerJson.size.toLong()).array()
+      System.arraycopy(lenBytes, 0, this, 0, 8)
+      System.arraycopy(headerJson, 0, this, 8, headerJson.size)
+    }
+    File(packageDir, "model.safetensors").writeBytes(weights)
+    File(packageDir, "tokenizer.model").writeBytes(byteArrayOf(1, 2, 3))
+    File(packageDir, "config.yaml").writeText("sample_rate: 24000\n")
+    File(packageDir, "prompts").apply { mkdirs() }
+    File(packageDir, "prompts/sara.wav").writeBytes(
+      ByteArray(44).apply {
+        this[0] = 'R'.code.toByte()
+        this[1] = 'I'.code.toByte()
+        this[2] = 'F'.code.toByte()
+        this[3] = 'F'.code.toByte()
+      }
+    )
+
+    val legacyManifest = ModelManifest(
+      id = legacyId,
+      displayName = "cilla-lite",
+      rootDirPath = modelDir.absolutePath,
+      weightsRelativePath = "model.safetensors",
+      tokenizerRelativePath = "tokenizer.model",
+      configRelativePath = "config.yaml",
+      phononRelativePath = null,
+      checkpointRelativePath = null,
+      totalSizeBytes = 300L,
+      voices = listOf(ModelVoiceAsset("sara", "sara", "prompts/sara.wav", 44L)),
+      importedAtMillis = 123_456_789L,
+      validationStatus = ModelValidationStatus.VALID,
+      validationMessage = null,
+    )
+    File(modelDir, "manifest.json").writeText(ModelManifestJson.toJson(legacyManifest).toString(2))
+    File(modelsRoot, "models_index.json").writeText(
+      ModelManifestJson.indexToJson(
+        ModelsIndexSnapshot(
+          activeModelId = legacyId,
+          licenseAccepted = true,
+          licenseAcceptedAtMillis = 123_456_700L,
+          models = listOf(legacyManifest),
+        )
+      ).toString(2)
+    )
+
+    val importer = ModelImporter(
+      context = context,
+      validator = ModelPackageValidator(minWeightsSizeBytes = 128L),
+      availableSpaceProvider = { 1_000_000_000L },
+    )
+    val repo = TtsModelRepository(context, importer, modelsRoot)
+    runBlocking { repo.loadModels() }
+
+    val migrated = repo.models.value.firstOrNull { it.id == legacyId }
+    assertTrue(migrated != null)
+    assertNull(migrated!!.checkpointRelativePath)
+    assertEquals(ModelImporter.PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE, migrated.validationMessage)
+
+    val persistedManifest = ModelManifestJson.fromJson(JSONObject(File(modelDir, "manifest.json").readText()))
+    assertEquals(ModelImporter.PHONON_CHECKPOINT_INCOMPATIBLE_MESSAGE, persistedManifest.validationMessage)
+
+    val viewModel = ModelsViewModel(repo)
+    composeTestRule.setContent {
+      KetabkhanTheme {
+        ModelsScreen(viewModel = viewModel, onNavigateBack = {})
+      }
+    }
+    ShadowLooper.idleMainLooper()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("model_phonon_incompat_chip_$legacyId").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("model_phonon_incompat_message_$legacyId").assertIsDisplayed()
   }
 
   private fun buildMinimalModelZip(folderName: String, voiceFiles: List<String>): ByteArray {

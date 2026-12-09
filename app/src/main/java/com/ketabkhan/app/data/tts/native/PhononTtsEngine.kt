@@ -18,12 +18,14 @@ import com.sun.jna.Pointer
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -231,8 +233,9 @@ class PhononTtsEngine(
     publishDiagnostics()
 
     val trimmed = sentence.trim()
-    val spokenText = PersianSpeechNormalizer.normalize(trimmed)
-    if (spokenText.isEmpty()) {
+    val segments = PersianSpeechNormalizer.toSpokenSegments(trimmed)
+      .filter { it.spokenText.isNotBlank() }
+    if (segments.isEmpty()) {
       send(TtsSynthesisEvent.Completed)
       return@channelFlow
     }
@@ -256,39 +259,103 @@ class PhononTtsEngine(
 
     send(TtsSynthesisEvent.Progress(0.05f, "در حال تولید صوت..."))
 
-    var anyAudioEmitted = false
+    var totalFrames = 0
+    var totalSamples = 0L
+    var firstTtfaMs: Double? = null
+    var totalSynthMs = 0.0
+    var overallAnyAudioEmitted = false
+
     try {
-      val result = binding.pttsSpeak(handle, spokenText) { floatChunk ->
-        if (isCancelled.get()) {
-          return@pttsSpeak false
+      for ((index, segment) in segments.withIndex()) {
+        if (isCancelled.get() || !currentCoroutineContext().isActive) {
+          lastBenchmarkResult = null
+          publishDiagnostics()
+          send(TtsSynthesisEvent.Cancelled)
+          return@channelFlow
         }
-        if (floatChunk.isNotEmpty()) {
-          val pcm16 = ShortArray(floatChunk.size) { i ->
-            val clamped = floatChunk[i].coerceIn(-1.0f, 1.0f)
-            (clamped * 32767.0f).toInt().toShort()
+
+        var segmentAudioEmitted = false
+        val segmentResult = binding.pttsSpeak(handle, segment.spokenText) { floatChunk ->
+          if (isCancelled.get()) {
+            return@pttsSpeak false
           }
-          val audioChunk = TtsAudioChunk(
-            pcm16Mono = pcm16,
-            sampleRateHz = TTS_SAMPLE_RATE_HZ,
-            channelCount = TTS_CHANNEL_COUNT_MONO,
-            isFinal = false,
-          )
-          trySend(TtsSynthesisEvent.AudioChunk(audioChunk))
-          anyAudioEmitted = true
+          if (floatChunk.isNotEmpty()) {
+            val pcm16 = ShortArray(floatChunk.size) { i ->
+              val clamped = floatChunk[i].coerceIn(-1.0f, 1.0f)
+              (clamped * 32767.0f).toInt().toShort()
+            }
+            val audioChunk = TtsAudioChunk(
+              pcm16Mono = pcm16,
+              sampleRateHz = TTS_SAMPLE_RATE_HZ,
+              channelCount = TTS_CHANNEL_COUNT_MONO,
+              isFinal = false,
+            )
+            trySend(TtsSynthesisEvent.AudioChunk(audioChunk))
+            segmentAudioEmitted = true
+            overallAnyAudioEmitted = true
+          }
+          !isCancelled.get()
         }
-        !isCancelled.get()
+
+        if (isCancelled.get() || !currentCoroutineContext().isActive) {
+          lastBenchmarkResult = null
+          publishDiagnostics()
+          send(TtsSynthesisEvent.Cancelled)
+          return@channelFlow
+        }
+
+        if (!segmentAudioEmitted || segmentResult.samples <= 0L) {
+          lastBenchmarkResult = null
+          publishDiagnostics()
+          send(TtsSynthesisEvent.Failed("موتور صوتی Phonon هیچ بافر صوتی برای این جمله تولید نکرد."))
+          return@channelFlow
+        }
+
+        totalFrames += segmentResult.frames
+        totalSamples += segmentResult.samples
+        if (firstTtfaMs == null) {
+          firstTtfaMs = segmentResult.ttfaMs
+        }
+        totalSynthMs += segmentResult.totalMs
+
+        if (index < segments.lastIndex && segment.pauseAfterMs > 0L) {
+          val silenceSamples = ((segment.pauseAfterMs * TTS_SAMPLE_RATE_HZ) / 1000L).toInt()
+          if (silenceSamples > 0) {
+            if (isCancelled.get() || !currentCoroutineContext().isActive) {
+              lastBenchmarkResult = null
+              publishDiagnostics()
+              send(TtsSynthesisEvent.Cancelled)
+              return@channelFlow
+            }
+            send(
+              TtsSynthesisEvent.AudioChunk(
+                TtsAudioChunk(
+                  pcm16Mono = ShortArray(silenceSamples),
+                  sampleRateHz = TTS_SAMPLE_RATE_HZ,
+                  channelCount = TTS_CHANNEL_COUNT_MONO,
+                  isFinal = false,
+                )
+              )
+            )
+          }
+        }
       }
 
       if (isCancelled.get()) {
         lastBenchmarkResult = null
         publishDiagnostics()
         send(TtsSynthesisEvent.Cancelled)
-      } else if (!anyAudioEmitted || result.samples <= 0L) {
+      } else if (!overallAnyAudioEmitted || totalSamples <= 0L) {
         lastBenchmarkResult = null
         publishDiagnostics()
         send(TtsSynthesisEvent.Failed("موتور صوتی Phonon هیچ بافر صوتی برای این جمله تولید نکرد."))
       } else {
-        lastBenchmarkResult = result
+        lastBenchmarkResult = PhononSynthesisResult(
+          frames = totalFrames,
+          samples = totalSamples,
+          ttfaMs = firstTtfaMs ?: 0.0,
+          totalMs = totalSynthMs,
+        )
         publishDiagnostics()
         send(TtsSynthesisEvent.Completed)
       }

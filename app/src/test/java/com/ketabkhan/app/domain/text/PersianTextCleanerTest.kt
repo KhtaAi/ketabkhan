@@ -105,4 +105,15 @@ class PersianTextCleanerTest {
     val isolated = BidiDirectionIsolator.formatForDisplay("[1]", BlockLanguage.PERSIAN)
     assertTrue(isolated.contains("\u2066[1]\u2069"))
   }
+
+  @Test
+  fun `repairs mirrored numeric reference brackets and parens inline and in paragraphs without touching non-reference brackets`() {
+    assertEquals("رسمی[11] تجربه", PersianTextCleaner.cleanInline("رسمی [11[ تجربه"))
+    assertEquals("رسمی[11] تجربه", PersianTextCleaner.cleanInline("رسمی ]11] تجربه"))
+    assertEquals("رسمی(۱۱) تجربه", PersianTextCleaner.cleanInline("رسمی (۱۱( تجربه"))
+    assertEquals("رسمی(11) تجربه", PersianTextCleaner.cleanInline("رسمی )11) تجربه"))
+
+    val paragraph = PersianTextCleaner.finalizeParagraphSpacing("از [11[ تجربه و )۲) گفت و [نکته[، دست نخورد.")
+    assertEquals("از[11] تجربه و(۲) گفت و [نکته[، دست نخورد.", paragraph)
+  }
 }

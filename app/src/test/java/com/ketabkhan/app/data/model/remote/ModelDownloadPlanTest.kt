@@ -168,4 +168,50 @@ class ModelDownloadPlanTest {
     assertFalse(HuggingFaceClient.isHuggingFaceHost("evil-huggingface.co"))
     assertFalse(HuggingFaceClient.isHuggingFaceHost("huggingface.co.attacker.net"))
   }
+
+  @Test
+  fun `official cilla-mini layout with phonon model json pair and voices safetensors is marked Phonon compatible`() {
+    val entries = listOf(
+      HuggingFaceTreeEntry("config.yaml", 1_500L),
+      HuggingFaceTreeEntry("tokenizer.model", 45_000L),
+      HuggingFaceTreeEntry("model.safetensors", 120_000_000L),
+      HuggingFaceTreeEntry("prompts/sara.wav", 400_000L),
+      HuggingFaceTreeEntry("phonon/model/config.json", 2_000L),
+      HuggingFaceTreeEntry("phonon/model/tokenizer.json", 32_000L),
+      HuggingFaceTreeEntry("phonon/model/model.safetensors", 110_000_000L),
+      HuggingFaceTreeEntry("phonon/model/voices/mina.safetensors", 256_000L),
+      HuggingFaceTreeEntry("infer.py", 4_000L),
+    )
+
+    val plan = ModelDownloadPlanner.buildPlan("mehdi-hf/cilla-mini", "main", entries)
+    assertTrue(plan.hasPhononCompatibleCheckpoint)
+  }
+
+  @Test
+  fun `official cilla-lite layout without json config and tokenizer pair is marked Phonon incompatible`() {
+    val entries = listOf(
+      HuggingFaceTreeEntry("model.safetensors", 430_000_000L),
+      HuggingFaceTreeEntry("config.yaml", 2_000L),
+      HuggingFaceTreeEntry("tokenizer.model", 48_000L),
+      HuggingFaceTreeEntry("prompts/mina_fa.wav", 512_000L),
+      HuggingFaceTreeEntry("samples/sample1.wav", 200_000L),
+      HuggingFaceTreeEntry("README.md", 3_000L),
+    )
+
+    val plan = ModelDownloadPlanner.buildPlan("mehdi-hf/cilla-lite", "main", entries)
+    assertFalse(plan.hasPhononCompatibleCheckpoint)
+  }
+
+  @Test
+  fun `flat root layout with json pair, safetensors weights, and voices subfolder is marked Phonon compatible`() {
+    val entries = listOf(
+      HuggingFaceTreeEntry("config.json", 1_800L),
+      HuggingFaceTreeEntry("tokenizer.json", 28_000L),
+      HuggingFaceTreeEntry("model.safetensors", 95_000_000L),
+      HuggingFaceTreeEntry("voices/speaker_01.wav", 320_000L),
+    )
+
+    val plan = ModelDownloadPlanner.buildPlan("custom/flat-phonon", "main", entries)
+    assertTrue(plan.hasPhononCompatibleCheckpoint)
+  }
 }

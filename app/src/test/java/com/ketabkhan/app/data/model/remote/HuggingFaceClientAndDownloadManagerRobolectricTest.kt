@@ -508,7 +508,7 @@ class HuggingFaceClientAndDownloadManagerRobolectricTest {
 
     assertTrue(caughtCancel)
     assertTrue("Staging directories must be deleted immediately on cancel", modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") })
-    assertNull(modelsRoot.listFiles()?.firstOrNull { it.isDirectory })
+    assertNull(modelsRoot.listFiles()?.firstOrNull { it.isDirectory && it.name != ModelDownloadManager.RESUME_CACHE_ROOT_DIR })
   }
 
   @Test
@@ -780,7 +780,13 @@ class HuggingFaceClientAndDownloadManagerRobolectricTest {
       "Expected attempt = 3 reported on Range resume",
       progressRun2.any { it.currentFilePath == "phonon/weights.safetensors" && it.attempt == 3 }
     )
-    assertTrue(modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") || it.name.startsWith(".hf_verified_cache") })
+    assertTrue(
+      modelsRoot.listFiles().orEmpty().none {
+        it.name.startsWith(".staging_") ||
+          it.name.startsWith(".hf_verified_cache") ||
+          it.name == ModelDownloadManager.RESUME_CACHE_ROOT_DIR
+      }
+    )
   }
 
   @Test
@@ -828,9 +834,15 @@ class HuggingFaceClientAndDownloadManagerRobolectricTest {
         return@startLocalServer
       }
 
+      val range = exchange.requestHeaders.getFirst("Range")
+      val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+      val slice = if (start > 0) data.copyOfRange(start, data.size) else data
+      if (start > 0) {
+        exchange.responseHeaders.add("Content-Range", "bytes $start-${data.size - 1}/${data.size}")
+      }
       exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
-      exchange.sendResponseHeaders(200, data.size.toLong())
-      exchange.responseBody.use { it.write(data) }
+      exchange.sendResponseHeaders(if (start > 0) 206 else 200, slice.size.toLong())
+      exchange.responseBody.use { it.write(slice) }
     }
 
     val modelsRoot = tempFolder.newFolder("hf_cancel_verified_cache")
@@ -869,16 +881,8 @@ class HuggingFaceClientAndDownloadManagerRobolectricTest {
     assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::prompts/mina_fa.wav"]?.get())
     assertEquals(1, requestCountsByModel["mehdi-hf/cilla-lite::phonon/weights.safetensors"]?.get())
 
-    // Cross-model isolation: downloading a different modelId with identical file hashes must NOT reuse cilla-lite's cache
-    holdWeightsInRun1.set(false)
-    val otherModelPlan = ModelDownloadPlan("other-org/other-tts", "main", orderedFiles, emptyList(), ModelDownloadSelection())
-    val otherResult = manager.downloadAndValidate(otherModelPlan, null, modelsRoot)
-    assertTrue(otherResult is ModelDownloadResult.Success)
-    assertEquals(1, requestCountsByModel["other-org/other-tts::phonon/tokenizer.model"]?.get())
-    assertEquals(1, requestCountsByModel["other-org/other-tts::phonon/config.yaml"]?.get())
-    assertEquals(1, requestCountsByModel["other-org/other-tts::prompts/mina_fa.wav"]?.get())
-
     // Run 2 for cilla-lite: previously verified 3 files are NOT re-downloaded; only weights.safetensors downloads
+    holdWeightsInRun1.set(false)
     val restartProgress = mutableListOf<ModelDownloadProgress>()
     val restartResult = manager.downloadAndValidate(cillaPlan, null, modelsRoot) { restartProgress += it }
     assertTrue("Expected Success on restart, got $restartResult", restartResult is ModelDownloadResult.Success)
@@ -890,6 +894,303 @@ class HuggingFaceClientAndDownloadManagerRobolectricTest {
       3,
       restartProgress.count { it.phaseLabel == ModelDownloadManager.VERIFIED_CACHE_HIT_PHASE_LABEL }
     )
+
+    // Cross-model isolation + single-active-cache pruning: cancel cilla-lite again, then start other-org/other-tts
+    holdWeightsInRun1.set(true)
+    val secondStartedWeights = CompletableDeferred<Unit>()
+    val server2 = startLocalServer { exchange ->
+      val fullPath = exchange.requestURI.path
+      val parts = fullPath.trimStart('/').split('/')
+      val modelPrefix = "${parts[0]}/${parts[1]}"
+      val rel = parts.drop(4).joinToString("/")
+      val data = files[rel]
+      if (data == null) {
+        exchange.sendResponseHeaders(404, 0)
+        exchange.close()
+        return@startLocalServer
+      }
+      requestCountsByModel.computeIfAbsent("iso::$modelPrefix::$rel") { AtomicInteger(0) }.incrementAndGet()
+      if (modelPrefix == "mehdi-hf/cilla-lite" && rel == "phonon/weights.safetensors" && holdWeightsInRun1.get()) {
+        exchange.sendResponseHeaders(200, data.size.toLong())
+        exchange.responseBody.use { out ->
+          out.write(data, 0, 16)
+          out.flush()
+          secondStartedWeights.complete(Unit)
+          runCatching { Thread.sleep(2_000) }
+        }
+        return@startLocalServer
+      }
+      exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+      exchange.sendResponseHeaders(200, data.size.toLong())
+      exchange.responseBody.use { it.write(data) }
+    }
+    val client2 = HuggingFaceClient("http://127.0.0.1:${server2.address.port}", allowLoopbackForTests = true)
+    val manager2 = ModelDownloadManager(client2, importer, { 1_000_000_000L }, { 0L })
+    val job2 = launch {
+      runCatching { manager2.downloadAndValidate(cillaPlan, null, modelsRoot) }
+    }
+    secondStartedWeights.await()
+    job2.cancel()
+    job2.join()
+
+    val cillaCacheDir = ModelDownloadManager.resumeCacheDirFor(modelsRoot, "mehdi-hf/cilla-lite", "main")
+    assertTrue("Expected cilla-lite resume cache to exist before switching model", cillaCacheDir.isDirectory)
+
+    holdWeightsInRun1.set(false)
+    val otherModelPlan = ModelDownloadPlan("other-org/other-tts", "main", orderedFiles, emptyList(), ModelDownloadSelection())
+    val otherResult = manager2.downloadAndValidate(otherModelPlan, null, modelsRoot)
+    assertTrue(otherResult is ModelDownloadResult.Success)
+    assertFalse("Starting other-org/other-tts must prune cilla-lite resume cache", cillaCacheDir.exists())
+    assertEquals(1, requestCountsByModel["iso::other-org/other-tts::phonon/tokenizer.model"]?.get())
+    assertEquals(1, requestCountsByModel["iso::other-org/other-tts::phonon/config.yaml"]?.get())
+    assertEquals(1, requestCountsByModel["iso::other-org/other-tts::prompts/mina_fa.wav"]?.get())
+  }
+
+  @Test
+  fun `cancel salvages verified small files and partial large file to resume_cache and restarts via Range across sessions`() = runBlocking {
+    val weightsBytes = buildSafetensorsBytes(
+      totalSize = 2048,
+      headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}""",
+    )
+    for (i in 200 until weightsBytes.size) {
+      weightsBytes[i] = ((i * 31) and 0xFF).toByte()
+    }
+    val configBytes = "sample_rate: 24000\nvoice: mina\n".toByteArray(Charsets.UTF_8)
+    val tokenizerBytes = byteArrayOf(11, 22, 33, 44, 55, 66)
+    val wavBytes = buildRiffWavBytes()
+
+    val files = mapOf(
+      "phonon/config.yaml" to configBytes,
+      "phonon/tokenizer.model" to tokenizerBytes,
+      "prompts/mina_fa.wav" to wavBytes,
+      "phonon/weights.safetensors" to weightsBytes,
+    )
+
+    val requestCounts = ConcurrentHashMap<String, AtomicInteger>()
+    val observedRanges = CopyOnWriteArrayList<String?>()
+    val holdWeightsInSession1 = AtomicBoolean(true)
+    val streamedFirstChunk = CompletableDeferred<Unit>()
+    val partialPrefixLen = 512
+
+    val server = startLocalServer { exchange ->
+      val rel = exchange.requestURI.path.removePrefix("/mehdi-hf/cilla-lite/resolve/rev-1/")
+      val data = files[rel]
+      if (data == null) {
+        exchange.sendResponseHeaders(404, 0)
+        exchange.close()
+        return@startLocalServer
+      }
+      requestCounts.computeIfAbsent(rel) { AtomicInteger(0) }.incrementAndGet()
+
+      if (rel == "phonon/weights.safetensors") {
+        val range = exchange.requestHeaders.getFirst("Range")
+        observedRanges.add(range)
+        if (holdWeightsInSession1.get()) {
+          exchange.sendResponseHeaders(200, data.size.toLong())
+          exchange.responseBody.use { out ->
+            out.write(data, 0, partialPrefixLen)
+            out.flush()
+            streamedFirstChunk.complete(Unit)
+            runCatching { Thread.sleep(2_000) }
+          }
+          return@startLocalServer
+        }
+        val start = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+        val slice = data.copyOfRange(start, data.size)
+        exchange.responseHeaders.add("Content-Range", "bytes $start-${data.size - 1}/${data.size}")
+        exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+        exchange.sendResponseHeaders(if (start > 0) 206 else 200, slice.size.toLong())
+        exchange.responseBody.use { it.write(slice) }
+        return@startLocalServer
+      }
+
+      exchange.responseHeaders.add("X-Linked-ETag", "\"${sha256Hex(data)}\"")
+      exchange.sendResponseHeaders(200, data.size.toLong())
+      exchange.responseBody.use { it.write(data) }
+    }
+
+    val modelsRoot = tempFolder.newFolder("hf_cross_session_resume")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 256L), availableSpaceProvider = { 1_000_000_000L })
+    val managerSession1 = ModelDownloadManager(client, importer, { 1_000_000_000L }, { 0L })
+
+    val orderedFiles = listOf(
+      "phonon/config.yaml",
+      "phonon/tokenizer.model",
+      "prompts/mina_fa.wav",
+      "phonon/weights.safetensors",
+    ).map { path ->
+      val bytes = files.getValue(path)
+      PlannedDownloadFile(path, bytes.size.toLong(), sha256Hex(bytes), null, DownloadFileCategory.PHONON)
+    }
+    val plan = ModelDownloadPlan("mehdi-hf/cilla-lite", "rev-1", orderedFiles, emptyList(), ModelDownloadSelection())
+
+    // Session 1: Verified small files complete; large file streams 512 bytes then user cancels
+    var cancelled = false
+    val job = launch {
+      try {
+        managerSession1.downloadAndValidate(plan, "hf_secret_tok", modelsRoot)
+      } catch (_: CancellationException) {
+        cancelled = true
+      }
+    }
+    streamedFirstChunk.await()
+    job.cancel()
+    job.join()
+
+    assertTrue("Expected CancellationException", cancelled)
+    assertTrue("Staging dir must be deleted after cancel", modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") })
+
+    val resumeDir = ModelDownloadManager.resumeCacheDirFor(modelsRoot, "mehdi-hf/cilla-lite", "rev-1")
+    val manifestFile = File(resumeDir, ModelDownloadManager.RESUME_MANIFEST_FILE_NAME)
+    assertTrue("Expected resume_manifest.json in .resume_cache", manifestFile.isFile)
+
+    val manifestJson = org.json.JSONObject(manifestFile.readText(Charsets.UTF_8))
+    assertEquals("mehdi-hf/cilla-lite", manifestJson.getString("repoId"))
+    assertEquals("rev-1", manifestJson.getString("revision"))
+    val entriesArray = manifestJson.getJSONArray("entries")
+    val entryMap = (0 until entriesArray.length()).associate { idx ->
+      val obj = entriesArray.getJSONObject(idx)
+      obj.getString("relativePath") to obj
+    }
+
+    val configEntry = entryMap["phonon/config.yaml"]
+    assertNotNull(configEntry)
+    assertTrue(configEntry!!.getBoolean("verified"))
+    assertEquals(configBytes.size.toLong(), configEntry.getLong("sizeBytes"))
+    assertEquals(sha256Hex(configBytes), configEntry.getString("sha256"))
+    assertTrue(File(resumeDir, "phonon/config.yaml").isFile)
+    assertTrue(File(resumeDir, "prompts/mina_fa.wav").isFile)
+
+    val weightsEntry = entryMap["phonon/weights.safetensors"]
+    assertNotNull(weightsEntry)
+    assertFalse("Partial weights must be recorded with verified = false", weightsEntry!!.getBoolean("verified"))
+    val savedPartSize = weightsEntry.getLong("sizeBytes")
+    assertTrue("Expected saved partial byte length in (0, 2048), got $savedPartSize", savedPartSize in partialPrefixLen.toLong() until weightsBytes.size.toLong())
+    val cachedPartFile = File(resumeDir, "phonon/weights.safetensors.part")
+    assertTrue("Expected .part file in .resume_cache", cachedPartFile.isFile)
+    assertEquals(savedPartSize, cachedPartFile.length())
+
+    // Session 2: New ModelDownloadManager instance restarts same plan -> 0 HTTP hits for small verified files, Range resume for weights
+    holdWeightsInSession1.set(false)
+    val managerSession2 = ModelDownloadManager(client, importer, { 1_000_000_000L }, { 0L })
+    val session2Progress = mutableListOf<ModelDownloadProgress>()
+    val result = managerSession2.downloadAndValidate(plan, "hf_secret_tok", modelsRoot) { session2Progress += it }
+
+    assertTrue("Expected Success on cross-session resume, got $result", result is ModelDownloadResult.Success)
+    assertEquals(1, requestCounts["phonon/config.yaml"]?.get())
+    assertEquals(1, requestCounts["phonon/tokenizer.model"]?.get())
+    assertEquals(1, requestCounts["prompts/mina_fa.wav"]?.get())
+    assertEquals(2, requestCounts["phonon/weights.safetensors"]?.get())
+    assertEquals("bytes=$savedPartSize-", observedRanges.last())
+    assertEquals(3, session2Progress.count { it.phaseLabel == ModelDownloadManager.VERIFIED_CACHE_HIT_PHASE_LABEL })
+    assertFalse("Resume cache directory must be removed after commit", resumeDir.exists())
+    assertFalse("Root .resume_cache should be cleaned when empty", File(modelsRoot, ModelDownloadManager.RESUME_CACHE_ROOT_DIR).exists())
+  }
+
+  @Test
+  fun `sha256 failure salvages only prior verified files, deletes failed part and staging, and preserves resume_cache on installed model delete`() = runBlocking {
+    val configBytes = "sample_rate: 24000\n".toByteArray(Charsets.UTF_8)
+    val wavBytes = buildRiffWavBytes()
+    val weightsBytes = buildSafetensorsBytes(
+      totalSize = 512,
+      headerJson = """{"proj":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}""",
+    )
+    val wrongWeightsSha = "f".repeat(64)
+
+    val files = mapOf(
+      "phonon/config.yaml" to configBytes,
+      "prompts/mina_fa.wav" to wavBytes,
+      "phonon/weights.safetensors" to weightsBytes,
+    )
+
+    val server = startLocalServer { exchange ->
+      val rel = exchange.requestURI.path.removePrefix("/mehdi-hf/cilla-lite/resolve/main/")
+      val data = files[rel]
+      if (data == null) {
+        exchange.sendResponseHeaders(404, 0)
+        exchange.close()
+        return@startLocalServer
+      }
+      exchange.sendResponseHeaders(200, data.size.toLong())
+      exchange.responseBody.use { it.write(data) }
+    }
+
+    val modelsRoot = tempFolder.newFolder("hf_sha_salvage_verified_only")
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 128L), availableSpaceProvider = { 1_000_000_000L })
+    val manager = ModelDownloadManager(client, importer, { 1_000_000_000L }, { 0L })
+
+    val plan = ModelDownloadPlan(
+      repoId = "mehdi-hf/cilla-lite",
+      revision = "main",
+      selectedFiles = listOf(
+        PlannedDownloadFile("phonon/config.yaml", configBytes.size.toLong(), sha256Hex(configBytes), null, DownloadFileCategory.PHONON),
+        PlannedDownloadFile("prompts/mina_fa.wav", wavBytes.size.toLong(), sha256Hex(wavBytes), null, DownloadFileCategory.PROMPTS_AUDIO),
+        PlannedDownloadFile("phonon/weights.safetensors", weightsBytes.size.toLong(), wrongWeightsSha, null, DownloadFileCategory.PHONON),
+      ),
+      excludedFiles = emptyList(),
+      selection = ModelDownloadSelection(),
+    )
+
+    val outcome = manager.downloadAndValidate(plan, null, modelsRoot)
+    assertTrue("Expected Failure on SHA-256 mismatch, got $outcome", outcome is ModelDownloadResult.Failure)
+    assertTrue((outcome as ModelDownloadResult.Failure).message.contains("SHA-256"))
+    assertTrue("Staging dirs must be deleted", modelsRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") })
+
+    val resumeDir = ModelDownloadManager.resumeCacheDirFor(modelsRoot, "mehdi-hf/cilla-lite", "main")
+    val manifestFile = File(resumeDir, ModelDownloadManager.RESUME_MANIFEST_FILE_NAME)
+    assertTrue("Prior verified files must be salvaged into resume_manifest.json", manifestFile.isFile)
+    val manifestJson = org.json.JSONObject(manifestFile.readText(Charsets.UTF_8))
+    val arr = manifestJson.getJSONArray("entries")
+    assertEquals(2, arr.length())
+    val paths = (0 until arr.length()).map { arr.getJSONObject(it).getString("relativePath") }.toSet()
+    assertEquals(setOf("phonon/config.yaml", "prompts/mina_fa.wav"), paths)
+    assertTrue(File(resumeDir, "phonon/config.yaml").isFile)
+    assertTrue(File(resumeDir, "prompts/mina_fa.wav").isFile)
+    assertFalse("Failed file must NOT be in resume cache", File(resumeDir, "phonon/weights.safetensors").exists())
+    assertFalse("Failed .part must be deleted", File(resumeDir, "phonon/weights.safetensors.part").exists())
+
+    // Deleting another installed model via TtsModelRepository must NOT touch .resume_cache
+    val dummyInstalledDir = File(modelsRoot, "installed_dummy_id").apply { mkdirs() }
+    File(dummyInstalledDir, "manifest.json").writeText("{}")
+    val repo = TtsModelRepository(context, importer, modelsRoot) { 1_000_000_000L }
+    repo.deleteModel("installed_dummy_id")
+    assertTrue("Deleting an installed model must not touch .resume_cache", manifestFile.isFile)
+  }
+
+  @Test
+  fun `starting download for another repo prunes previous repo resume cache`() = runBlocking {
+    val modelsRoot = tempFolder.newFolder("hf_prune_other_repo_cache")
+    val staleCacheDir = ModelDownloadManager.resumeCacheDirFor(modelsRoot, "repo-a/model-a", "main")
+    staleCacheDir.mkdirs()
+    File(staleCacheDir, ModelDownloadManager.RESUME_MANIFEST_FILE_NAME).writeText("""{"repoId":"repo-a/model-a","revision":"main","entries":[]}""")
+    File(staleCacheDir, "phonon/weights.safetensors.part").apply {
+      parentFile?.mkdirs()
+      writeBytes(byteArrayOf(1, 2, 3, 4))
+    }
+
+    val server = startLocalServer { exchange ->
+      exchange.sendResponseHeaders(404, 0)
+      exchange.close()
+    }
+    val client = HuggingFaceClient("http://127.0.0.1:${server.address.port}", allowLoopbackForTests = true)
+    val importer = ModelImporter(context, ModelPackageValidator(minWeightsSizeBytes = 128L), availableSpaceProvider = { 1_000_000_000L })
+    val manager = ModelDownloadManager(client, importer, { 1_000_000_000L }, { 0L })
+
+    val otherPlan = ModelDownloadPlan(
+      repoId = "repo-b/model-b",
+      revision = "v2",
+      selectedFiles = listOf(
+        PlannedDownloadFile("phonon/config.yaml", 10L, null, null, DownloadFileCategory.PHONON)
+      ),
+      excludedFiles = emptyList(),
+      selection = ModelDownloadSelection(),
+    )
+
+    val outcome = manager.downloadAndValidate(otherPlan, null, modelsRoot)
+    assertTrue(outcome is ModelDownloadResult.Failure)
+    assertFalse("Previous repo resume cache must be pruned immediately when new repo download starts", staleCacheDir.exists())
   }
 
   private fun startLocalServer(handler: (com.sun.net.httpserver.HttpExchange) -> Unit): HttpServer {

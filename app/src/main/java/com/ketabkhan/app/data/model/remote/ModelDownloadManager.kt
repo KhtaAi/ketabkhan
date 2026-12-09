@@ -55,6 +55,20 @@ sealed interface ModelDownloadResult {
   ) : ModelDownloadResult
 }
 
+private data class ResumeCacheManifest(
+  val repoId: String,
+  val revision: String,
+  val entries: List<ResumeCacheEntry>,
+)
+
+private data class ResumeCacheEntry(
+  val relativePath: String,
+  val sizeBytes: Long,
+  val expectedSha256: String,
+  val verified: Boolean,
+  val savedAtMillis: Long,
+)
+
 /**
  * Downloads planned Hugging Face model files sequentially on Dispatchers.IO with:
  * - Bearer Authorization header ONLY (never in URL)
@@ -99,6 +113,10 @@ class ModelDownloadManager(
     }
 
     modelsRootDir.mkdirs()
+    val resumeCacheRoot = File(modelsRootDir, RESUME_CACHE_ROOT_DIR)
+    val resumeCacheDir = resumeCacheDirFor(modelsRootDir, plan.repoId, plan.revision)
+    pruneOtherResumeCaches(resumeCacheRoot, resumeCacheDir)
+
     val freeBytes = availableSpaceProvider(modelsRootDir)
     if (freeBytes < requiredBytes) {
       return@withContext ModelDownloadResult.Failure(
@@ -109,44 +127,52 @@ class ModelDownloadManager(
     val modelId = UUID.randomUUID().toString()
     val stagingDir = File(modelsRootDir, ".staging_$modelId")
     val targetModelDir = File(modelsRootDir, modelId)
-    val verifiedCacheRoot = File(modelsRootDir, VERIFIED_CACHE_ROOT_DIR)
-    val verifiedCacheDir = File(verifiedCacheRoot, sha256OfString("${plan.repoId}@${plan.revision}"))
-    val verifiedFiles = mutableSetOf<String>()
+
+    val resolvedExpectedShaByPath = mutableMapOf<String, String>()
+    for (f in plan.selectedFiles) {
+      f.sha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }?.let {
+        resolvedExpectedShaByPath[f.remotePath] = it.lowercase()
+      }
+    }
+    var activePlannedFile: PlannedDownloadFile? = null
     var committed = false
 
     try {
       stagingDir.mkdirs()
+      val preloadedVerified = preloadResumeCacheIntoStaging(
+        plan = plan,
+        stagingDir = stagingDir,
+        resumeCacheDir = resumeCacheDir,
+        resolvedExpectedShaByPath = resolvedExpectedShaByPath,
+      )
+
       val totalExpected = plan.totalSelectedBytes
       var completedBytesSoFar = 0L
       val totalFiles = plan.selectedFiles.size
 
       for ((index, plannedFile) in plan.selectedFiles.withIndex()) {
         coroutineContext.ensureActive()
+        activePlannedFile = plannedFile
         val destFile = resolveSafeChildFile(stagingDir, plannedFile.remotePath)
         val partFile = File(destFile.parentFile, "${destFile.name}.part")
         destFile.parentFile?.mkdirs()
 
-        val cachedVerifiedBytes = tryReuseVerifiedFile(
-          plannedFile = plannedFile,
-          destFile = destFile,
-          partFile = partFile,
-          verifiedCacheDir = verifiedCacheDir,
-        )
-        if (cachedVerifiedBytes != null) {
-          verifiedFiles += plannedFile.remotePath
-          completedBytesSoFar += cachedVerifiedBytes
+        val preloadedBytes = preloadedVerified[plannedFile.remotePath]
+        if (preloadedBytes != null && destFile.isFile) {
+          completedBytesSoFar += preloadedBytes
           onProgress(
             ModelDownloadProgress(
               phaseLabel = VERIFIED_CACHE_HIT_PHASE_LABEL,
               currentFilePath = plannedFile.remotePath,
               currentFileIndex = index + 1,
               totalFiles = totalFiles,
-              currentFileBytes = cachedVerifiedBytes,
+              currentFileBytes = preloadedBytes,
               currentFileTotalBytes = plannedFile.sizeBytes,
               totalDownloadedBytes = completedBytesSoFar,
               totalExpectedBytes = totalExpected,
             )
           )
+          activePlannedFile = null
           continue
         }
 
@@ -167,6 +193,7 @@ class ModelDownloadManager(
 
         val actualSize = partFile.length()
         if (plannedFile.sizeBytes > 0L && actualSize != plannedFile.sizeBytes) {
+          partFile.delete()
           throw IllegalStateException(
             "اندازهٔ فایل دانلودشده «${plannedFile.remotePath}» با اندازهٔ مخزن هم‌خوانی ندارد " +
               "(${PersianDigits.formatFileSize(actualSize)} به جای ${PersianDigits.formatFileSize(plannedFile.sizeBytes)})."
@@ -175,7 +202,6 @@ class ModelDownloadManager(
 
         val expectedSha256 = plannedFile.sha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
           ?: headerSha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
-        var verifiedSha256: String? = null
         if (expectedSha256 != null) {
           onProgress(
             ModelDownloadProgress(
@@ -196,7 +222,7 @@ class ModelDownloadManager(
               "ناسازگاری هش SHA-256 در فایل «${plannedFile.remotePath}»؛ فایل ناقص یا تغییریافته است."
             )
           }
-          verifiedSha256 = actualSha256
+          resolvedExpectedShaByPath[plannedFile.remotePath] = actualSha256.lowercase()
         }
 
         if (destFile.exists()) destFile.delete()
@@ -204,16 +230,7 @@ class ModelDownloadManager(
           partFile.copyTo(destFile, overwrite = true)
           partFile.delete()
         }
-        verifiedFiles += plannedFile.remotePath
-        if (plannedFile.sizeBytes > 0L && actualSize == plannedFile.sizeBytes) {
-          val shaToRecord = verifiedSha256 ?: computeSha256Hex(destFile)
-          persistToVerifiedCache(
-            verifiedCacheDir = verifiedCacheDir,
-            relativePath = plannedFile.remotePath,
-            sourceFile = destFile,
-            sha256Hex = shaToRecord,
-          )
-        }
+        activePlannedFile = null
         completedBytesSoFar += if (plannedFile.sizeBytes > 0L) plannedFile.sizeBytes else actualSize
       }
 
@@ -246,25 +263,50 @@ class ModelDownloadManager(
       when (outcome) {
         is com.ketabkhan.app.data.model.ModelImportResult.Success -> {
           committed = true
-          cleanupVerifiedCache(verifiedCacheDir, verifiedCacheRoot)
+          cleanupResumeCache(resumeCacheDir, resumeCacheRoot)
           ModelDownloadResult.Success(
             manifest = outcome.manifest,
             modelDir = outcome.modelDir,
           )
         }
         is com.ketabkhan.app.data.model.ModelImportResult.Failure -> {
-          cleanupVerifiedCache(verifiedCacheDir, verifiedCacheRoot)
+          cleanupResumeCache(resumeCacheDir, resumeCacheRoot)
           ModelDownloadResult.Failure(HfTokenStore.redactToken(outcome.message, token))
         }
       }
     } catch (e: CancellationException) {
       withContext(NonCancellable) {
+        salvageStagingToResumeCache(
+          plan = plan,
+          stagingDir = stagingDir,
+          resumeCacheDir = resumeCacheDir,
+          resumeCacheRoot = resumeCacheRoot,
+          resolvedExpectedShaByPath = resolvedExpectedShaByPath,
+          allowPartial = true,
+          failedFilePath = null,
+        )
         stagingDir.deleteRecursively()
         targetModelDir.deleteRecursively()
       }
       throw e
     } catch (t: Throwable) {
       withContext(NonCancellable) {
+        activePlannedFile?.let { failed ->
+          runCatching {
+            val failedDest = resolveSafeChildFile(stagingDir, failed.remotePath)
+            File(failedDest.parentFile, "${failedDest.name}.part").delete()
+            failedDest.delete()
+          }
+        }
+        salvageStagingToResumeCache(
+          plan = plan,
+          stagingDir = stagingDir,
+          resumeCacheDir = resumeCacheDir,
+          resumeCacheRoot = resumeCacheRoot,
+          resolvedExpectedShaByPath = resolvedExpectedShaByPath,
+          allowPartial = false,
+          failedFilePath = activePlannedFile?.remotePath,
+        )
         stagingDir.deleteRecursively()
         targetModelDir.deleteRecursively()
       }
@@ -280,76 +322,267 @@ class ModelDownloadManager(
     }
   }
 
-  private fun tryReuseVerifiedFile(
-    plannedFile: PlannedDownloadFile,
-    destFile: File,
-    partFile: File,
-    verifiedCacheDir: File,
-  ): Long? {
-    val expectedSize = plannedFile.sizeBytes
-    if (expectedSize <= 0L) return null
-    val plannedSha = plannedFile.sha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
+  private fun pruneOtherResumeCaches(resumeCacheRoot: File, activeResumeCacheDir: File) {
+    runCatching {
+      if (!resumeCacheRoot.isDirectory) return
+      val activeCanonical = activeResumeCacheDir.canonicalPath
+      resumeCacheRoot.listFiles()?.forEach { child ->
+        if (child.canonicalPath != activeCanonical) {
+          child.deleteRecursively()
+        }
+      }
+    }
+  }
 
-    if (destFile.isFile && destFile.length() == expectedSize && plannedSha != null) {
-      val actualSha = runCatching { computeSha256Hex(destFile) }.getOrNull()
-      if (actualSha != null && actualSha.equals(plannedSha, ignoreCase = true)) {
-        if (partFile.exists()) partFile.delete()
-        return expectedSize
+  private fun preloadResumeCacheIntoStaging(
+    plan: ModelDownloadPlan,
+    stagingDir: File,
+    resumeCacheDir: File,
+    resolvedExpectedShaByPath: MutableMap<String, String>,
+  ): Map<String, Long> {
+    if (!resumeCacheDir.isDirectory) return emptyMap()
+    val manifestFile = File(resumeCacheDir, RESUME_MANIFEST_FILE_NAME)
+    if (!manifestFile.isFile) {
+      resumeCacheDir.deleteRecursively()
+      return emptyMap()
+    }
+
+    val manifest = readResumeManifest(manifestFile)
+    if (manifest == null || manifest.repoId != plan.repoId || manifest.revision != plan.revision) {
+      resumeCacheDir.deleteRecursively()
+      return emptyMap()
+    }
+
+    val plannedByPath = plan.selectedFiles.associateBy { it.remotePath }
+    val preloadedVerified = mutableMapOf<String, Long>()
+    val seenPaths = mutableSetOf<String>()
+
+    for (entry in manifest.entries) {
+      if (!seenPaths.add(entry.relativePath)) continue
+      val plannedFile = plannedByPath[entry.relativePath]
+      val cachedDest = runCatching { resolveSafeChildFile(resumeCacheDir, entry.relativePath) }.getOrNull()
+      val cachedPart = cachedDest?.let { File(it.parentFile, "${it.name}.part") }
+
+      if (plannedFile == null || cachedDest == null || cachedPart == null) {
+        cachedDest?.delete()
+        cachedPart?.delete()
+        continue
+      }
+
+      val planSha = plannedFile.sha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
+
+      if (entry.verified) {
+        if (!cachedDest.isFile || entry.sizeBytes <= 0L || cachedDest.length() != entry.sizeBytes) {
+          cachedDest.delete()
+          cachedPart.delete()
+          continue
+        }
+        if (plannedFile.sizeBytes > 0L && entry.sizeBytes != plannedFile.sizeBytes) {
+          cachedDest.delete()
+          cachedPart.delete()
+          continue
+        }
+        val shaMatchesPlan = if (planSha != null) {
+          entry.expectedSha256.equals(planSha, ignoreCase = true) &&
+            runCatching { computeSha256Hex(cachedDest).equals(planSha, ignoreCase = true) }.getOrDefault(false)
+        } else if (HuggingFaceClient.isValidSha256Hex(entry.expectedSha256)) {
+          runCatching { computeSha256Hex(cachedDest).equals(entry.expectedSha256, ignoreCase = true) }.getOrDefault(false)
+        } else {
+          true
+        }
+        if (!shaMatchesPlan) {
+          cachedDest.delete()
+          cachedPart.delete()
+          continue
+        }
+
+        val stagingDest = resolveSafeChildFile(stagingDir, plannedFile.remotePath)
+        val stagingPart = File(stagingDest.parentFile, "${stagingDest.name}.part")
+        moveFile(cachedDest, stagingDest)
+        if (stagingPart.exists()) stagingPart.delete()
+        if (cachedPart.exists()) cachedPart.delete()
+
+        val actualLen = stagingDest.length()
+        preloadedVerified[plannedFile.remotePath] = actualLen
+        if (HuggingFaceClient.isValidSha256Hex(entry.expectedSha256)) {
+          resolvedExpectedShaByPath[plannedFile.remotePath] = entry.expectedSha256.lowercase()
+        }
+      } else {
+        if (!cachedPart.isFile || plannedFile.sizeBytes <= 0L) {
+          cachedDest.delete()
+          cachedPart.delete()
+          continue
+        }
+        val partLen = cachedPart.length()
+        if (partLen !in 1 until plannedFile.sizeBytes || partLen != entry.sizeBytes) {
+          cachedDest.delete()
+          cachedPart.delete()
+          continue
+        }
+        if (planSha != null && entry.expectedSha256.isNotBlank() &&
+          !entry.expectedSha256.equals(planSha, ignoreCase = true)
+        ) {
+          cachedDest.delete()
+          cachedPart.delete()
+          continue
+        }
+
+        val stagingDest = resolveSafeChildFile(stagingDir, plannedFile.remotePath)
+        val stagingPart = File(stagingDest.parentFile, "${stagingDest.name}.part")
+        moveFile(cachedPart, stagingPart)
+        if (cachedDest.exists()) cachedDest.delete()
       }
     }
 
-    if (!verifiedCacheDir.isDirectory) return null
-    val cachedFile = resolveSafeChildFile(verifiedCacheDir, plannedFile.remotePath)
-    if (!cachedFile.isFile || cachedFile.length() != expectedSize) return null
-
-    val expectedShaForCached = plannedSha ?: run {
-      val metaFile = File(cachedFile.parentFile, "${cachedFile.name}$VERIFIED_META_SUFFIX")
-      if (!metaFile.isFile) return null
-      runCatching { metaFile.readText(Charsets.UTF_8).trim() }
-        .getOrNull()
-        ?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
-        ?: return null
-    }
-
-    val cachedSha = runCatching { computeSha256Hex(cachedFile) }.getOrNull() ?: return null
-    if (!cachedSha.equals(expectedShaForCached, ignoreCase = true)) {
-      cachedFile.delete()
-      File(cachedFile.parentFile, "${cachedFile.name}$VERIFIED_META_SUFFIX").delete()
-      return null
-    }
-
-    destFile.parentFile?.mkdirs()
-    cachedFile.copyTo(destFile, overwrite = true)
-    if (partFile.exists()) partFile.delete()
-    return expectedSize
+    // Clear consumed/stale manifest and leftover files in resumeCacheDir; active state now lives in stagingDir
+    resumeCacheDir.deleteRecursively()
+    return preloadedVerified
   }
 
-  private fun persistToVerifiedCache(
-    verifiedCacheDir: File,
-    relativePath: String,
-    sourceFile: File,
-    sha256Hex: String,
+  private fun salvageStagingToResumeCache(
+    plan: ModelDownloadPlan,
+    stagingDir: File,
+    resumeCacheDir: File,
+    resumeCacheRoot: File,
+    resolvedExpectedShaByPath: Map<String, String>,
+    allowPartial: Boolean,
+    failedFilePath: String?,
   ) {
     runCatching {
-      val cachedFile = resolveSafeChildFile(verifiedCacheDir, relativePath)
-      cachedFile.parentFile?.mkdirs()
-      val tmpFile = File(cachedFile.parentFile, "${cachedFile.name}.tmp")
-      sourceFile.copyTo(tmpFile, overwrite = true)
-      if (cachedFile.exists()) cachedFile.delete()
-      if (!tmpFile.renameTo(cachedFile)) {
-        tmpFile.copyTo(cachedFile, overwrite = true)
-        tmpFile.delete()
+      if (!stagingDir.isDirectory) return
+      val salvagedEntries = mutableListOf<ResumeCacheEntry>()
+      val now = System.currentTimeMillis()
+
+      for (plannedFile in plan.selectedFiles) {
+        if (!allowPartial && plannedFile.remotePath == failedFilePath) {
+          break
+        }
+        val stagingDest = resolveSafeChildFile(stagingDir, plannedFile.remotePath)
+        val stagingPart = File(stagingDest.parentFile, "${stagingDest.name}.part")
+        val expectedSha = plannedFile.sha256?.takeIf { HuggingFaceClient.isValidSha256Hex(it) }
+          ?: resolvedExpectedShaByPath[plannedFile.remotePath]
+
+        if (stagingDest.isFile) {
+          val len = stagingDest.length()
+          val sizeMatches = len > 0L && (plannedFile.sizeBytes <= 0L || len == plannedFile.sizeBytes)
+          if (sizeMatches) {
+            val actualSha = runCatching { computeSha256Hex(stagingDest) }.getOrNull()
+            val shaMatches = expectedSha == null || (actualSha != null && actualSha.equals(expectedSha, ignoreCase = true))
+            if (shaMatches && actualSha != null) {
+              val cachedDest = resolveSafeChildFile(resumeCacheDir, plannedFile.remotePath)
+              moveFile(stagingDest, cachedDest)
+              if (stagingPart.exists()) stagingPart.delete()
+              salvagedEntries += ResumeCacheEntry(
+                relativePath = plannedFile.remotePath,
+                sizeBytes = len,
+                expectedSha256 = (expectedSha ?: actualSha).lowercase(),
+                verified = true,
+                savedAtMillis = now,
+              )
+              continue
+            }
+          }
+        }
+
+        if (allowPartial && stagingPart.isFile && plannedFile.sizeBytes > 0L) {
+          val partLen = stagingPart.length()
+          if (partLen in 1 until plannedFile.sizeBytes) {
+            val cachedDest = resolveSafeChildFile(resumeCacheDir, plannedFile.remotePath)
+            val cachedPart = File(cachedDest.parentFile, "${cachedDest.name}.part")
+            moveFile(stagingPart, cachedPart)
+            salvagedEntries += ResumeCacheEntry(
+              relativePath = plannedFile.remotePath,
+              sizeBytes = partLen,
+              expectedSha256 = expectedSha?.lowercase().orEmpty(),
+              verified = false,
+              savedAtMillis = now,
+            )
+          }
+        } else if (stagingPart.exists()) {
+          stagingPart.delete()
+        }
       }
-      val metaFile = File(cachedFile.parentFile, "${cachedFile.name}$VERIFIED_META_SUFFIX")
-      metaFile.writeText(sha256Hex.lowercase(), Charsets.UTF_8)
+
+      if (salvagedEntries.isEmpty()) {
+        cleanupResumeCache(resumeCacheDir, resumeCacheRoot)
+      } else {
+        resumeCacheDir.mkdirs()
+        writeResumeManifest(
+          manifestFile = File(resumeCacheDir, RESUME_MANIFEST_FILE_NAME),
+          manifest = ResumeCacheManifest(
+            repoId = plan.repoId,
+            revision = plan.revision,
+            entries = salvagedEntries,
+          ),
+        )
+      }
     }
   }
 
-  private fun cleanupVerifiedCache(verifiedCacheDir: File, verifiedCacheRoot: File) {
+  private fun moveFile(source: File, target: File) {
+    target.parentFile?.mkdirs()
+    if (target.exists()) target.delete()
+    if (!source.renameTo(target)) {
+      source.copyTo(target, overwrite = true)
+      source.delete()
+    }
+  }
+
+  private fun readResumeManifest(manifestFile: File): ResumeCacheManifest? {
+    return runCatching {
+      val root = org.json.JSONObject(manifestFile.readText(Charsets.UTF_8))
+      val repoId = root.optString("repoId", "")
+      val revision = root.optString("revision", "")
+      if (repoId.isBlank() || revision.isBlank()) return@runCatching null
+      val arr = root.optJSONArray("entries") ?: org.json.JSONArray()
+      val list = ArrayList<ResumeCacheEntry>(arr.length())
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val path = obj.optString("relativePath", "")
+        if (path.isBlank() || !HuggingFaceClient.isSafeRelativePath(path)) continue
+        list += ResumeCacheEntry(
+          relativePath = path,
+          sizeBytes = obj.optLong("sizeBytes", -1L),
+          expectedSha256 = obj.optString("sha256", ""),
+          verified = obj.optBoolean("verified", false),
+          savedAtMillis = obj.optLong("savedAtMillis", 0L),
+        )
+      }
+      ResumeCacheManifest(repoId = repoId, revision = revision, entries = list)
+    }.getOrNull()
+  }
+
+  private fun writeResumeManifest(manifestFile: File, manifest: ResumeCacheManifest) {
+    manifestFile.parentFile?.mkdirs()
+    val entriesArray = org.json.JSONArray()
+    for (entry in manifest.entries) {
+      entriesArray.put(
+        org.json.JSONObject()
+          .put("relativePath", entry.relativePath)
+          .put("sizeBytes", entry.sizeBytes)
+          .put("sha256", entry.expectedSha256)
+          .put("verified", entry.verified)
+          .put("savedAtMillis", entry.savedAtMillis)
+      )
+    }
+    val json = org.json.JSONObject()
+      .put("repoId", manifest.repoId)
+      .put("revision", manifest.revision)
+      .put("entries", entriesArray)
+    val tmp = File(manifestFile.parentFile, "${manifestFile.name}.tmp")
+    tmp.writeText(json.toString(2), Charsets.UTF_8)
+    if (manifestFile.exists()) manifestFile.delete()
+    if (!tmp.renameTo(manifestFile)) {
+      tmp.copyTo(manifestFile, overwrite = true)
+      tmp.delete()
+    }
+  }
+
+  private fun cleanupResumeCache(resumeCacheDir: File, resumeCacheRoot: File) {
     runCatching {
-      verifiedCacheDir.deleteRecursively()
-      if (verifiedCacheRoot.isDirectory && verifiedCacheRoot.listFiles().isNullOrEmpty()) {
-        verifiedCacheRoot.delete()
+      resumeCacheDir.deleteRecursively()
+      if (resumeCacheRoot.isDirectory && resumeCacheRoot.listFiles().isNullOrEmpty()) {
+        resumeCacheRoot.delete()
       }
     }
   }
@@ -493,7 +726,7 @@ class ModelDownloadManager(
   }
 
   private fun resolveSafeChildFile(baseDir: File, relativePath: String): File {
-    if (!HuggingFaceClient.isSafeRelativePath(relativePath)) {
+    if (!HuggingFaceClient.isSafeRelativePath(relativePath) || relativePath == RESUME_MANIFEST_FILE_NAME) {
       throw SecurityException("مسیر غیرمجاز در فایل دانلودی: $relativePath")
     }
     val file = File(baseDir, relativePath)
@@ -510,9 +743,29 @@ class ModelDownloadManager(
     private const val MAX_RANGE_RESET_ATTEMPTS = 3
     private const val DOWNLOAD_BUFFER_SIZE = 32 * 1024
     private const val PROGRESS_NOTIFY_STEP_BYTES = 64 * 1024L
-    private const val VERIFIED_CACHE_ROOT_DIR = ".hf_verified_cache"
-    private const val VERIFIED_META_SUFFIX = ".verified.sha256"
+    const val RESUME_CACHE_ROOT_DIR = ".resume_cache"
+    const val RESUME_MANIFEST_FILE_NAME = "resume_manifest.json"
     const val VERIFIED_CACHE_HIT_PHASE_LABEL = "فایل تأییدشدهٔ قبلی"
+
+    fun resumeCacheDirFor(modelsRootDir: File, repoId: String, revision: String): File {
+      val root = File(modelsRootDir, RESUME_CACHE_ROOT_DIR)
+      val safeRepo = sanitizeCacheKeyPart(repoId)
+      val safeRev = sanitizeCacheKeyPart(revision)
+      val dir = File(root, "${safeRepo}__${safeRev}")
+      val rootCanonical = root.canonicalPath + File.separator
+      if (!dir.canonicalPath.startsWith(rootCanonical)) {
+        throw SecurityException("مسیر نامعتبر برای کش ازسرگیری")
+      }
+      return dir
+    }
+
+    private fun sanitizeCacheKeyPart(raw: String): String {
+      val cleaned = raw.trim()
+        .replace("..", "_")
+        .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+        .trim('_')
+      return cleaned.ifEmpty { "default" }
+    }
 
     fun computeSha256Hex(file: File): String {
       val digest = MessageDigest.getInstance("SHA-256")
@@ -525,12 +778,6 @@ class ModelDownloadManager(
         }
       }
       return digest.digest().joinToString("") { "%02x".format(it) }
-    }
-
-    private fun sha256OfString(value: String): String {
-      val digest = MessageDigest.getInstance("SHA-256")
-        .digest(value.toByteArray(Charsets.UTF_8))
-      return digest.joinToString("") { "%02x".format(it) }
     }
   }
 }
